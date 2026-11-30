@@ -164,14 +164,15 @@ export function useOpenUpdateSettings() {
 function SlowDownloadHint({ onClick }: { onClick: () => void }) {
   const { t } = useTranslation();
   const mirrorChyanRid = useAppStore((s) => s.projectInterface?.mirrorchyan_rid);
+  const githubUrl = useAppStore((s) => s.projectInterface?.github);
   const cdk = useAppStore((s) => s.mirrorChyanSettings.cdk);
   const downloadStatus = useAppStore((s) => s.downloadStatus);
   const slowDownloadSince = useAppStore((s) => s.slowDownloadSince);
 
-  const hasCdk = !!cdk && cdk.trim() !== '';
+  const hasCdk = !!mirrorChyanRid && !!cdk && cdk.trim() !== '';
 
-  // 没有 mirrorchyan_rid 时设置页不存在更新分区，跳过去是空的
-  if (!mirrorChyanRid || downloadStatus !== 'downloading' || hasCdk) return null;
+  // 既没有 Mirror酱 ID 也没有 GitHub 仓库时不会渲染更新设置分区。
+  if ((!mirrorChyanRid && !githubUrl) || downloadStatus !== 'downloading' || hasCdk) return null;
   if (slowDownloadSince === null || Date.now() - slowDownloadSince < SLOW_DOWNLOAD_DURATION_MS) {
     return null;
   }

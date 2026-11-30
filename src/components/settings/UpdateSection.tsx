@@ -94,11 +94,12 @@ export function UpdateSection() {
 
   const projectName =
     resolveI18nText(projectInterface?.label, translations) || projectInterface?.name || 'MXU';
+  const usesMirrorChyan = !!projectInterface?.mirrorchyan_rid;
 
-  // 检查是否禁用代理（填写了 MirrorChyan CDK）
+  // Mirror酱 CDN 直连，仅在启用 Mirror酱且填写 CDK 时禁用代理。
   const isProxyDisabled = useMemo(() => {
-    return mirrorChyanSettings.cdk && mirrorChyanSettings.cdk.trim() !== '';
-  }, [mirrorChyanSettings.cdk]);
+    return usesMirrorChyan && mirrorChyanSettings.cdk.trim() !== '';
+  }, [usesMirrorChyan, mirrorChyanSettings.cdk]);
 
   // 判断是否为调试版本（interface 调试版本，或 MXU 自身开发模式）
   const isDebugMode = useMemo(() => {
@@ -154,7 +155,7 @@ export function UpdateSection() {
         const proxyForDownload = proxySettingsForUpdateDownload(
           info.downloadSource,
           proxySettings,
-          mirrorChyanSettings.cdk,
+          projectInterface?.mirrorchyan_rid ? mirrorChyanSettings.cdk : '',
         );
 
         const result = await downloadUpdate({
@@ -162,6 +163,7 @@ export function UpdateSection() {
           savePath,
           totalSize: info.fileSize,
           proxySettings: proxyForDownload,
+          githubPat: mirrorChyanSettings.githubPat,
           onProgress: (progress) => {
             setDownloadProgress(progress);
           },
@@ -187,6 +189,8 @@ export function UpdateSection() {
       setDownloadSavePath,
       proxySettings,
       mirrorChyanSettings.cdk,
+      mirrorChyanSettings.githubPat,
+      projectInterface?.mirrorchyan_rid,
     ],
   );
 
@@ -347,13 +351,22 @@ export function UpdateSection() {
       return;
     }
     setCurrentNoteVisible(true);
-    if (currentNote || currentNoteLoading || !projectInterface?.mirrorchyan_rid) return;
+    if (
+      currentNote ||
+      currentNoteLoading ||
+      (!projectInterface?.mirrorchyan_rid && !projectInterface?.github)
+    ) {
+      return;
+    }
 
     setCurrentNoteFailed(false);
     setCurrentNoteLoading(true);
     try {
       const result = await fetchLatestReleaseNote({
         resourceId: projectInterface.mirrorchyan_rid,
+        githubUrl: projectInterface.github,
+        githubPat: mirrorChyanSettings.githubPat || undefined,
+        proxyUrl: proxySettings?.url,
         channel: mirrorChyanSettings.channel,
         userAgent: 'MXU',
       });
@@ -373,8 +386,11 @@ export function UpdateSection() {
   // 检查更新
   const handleCheckUpdate = async () => {
     if (useAppStore.getState().updateCheckLoading) return;
-    if (!projectInterface?.mirrorchyan_rid || !projectInterface?.version) {
-      addDebugLog('未配置 mirrorchyan_rid 或 version，无法检查更新');
+    if (
+      (!projectInterface?.mirrorchyan_rid && !projectInterface?.github) ||
+      !projectInterface.version
+    ) {
+      addDebugLog('未配置 GitHub 仓库、Mirror酱 ID 或 version，无法检查更新');
       return;
     }
 
@@ -385,13 +401,15 @@ export function UpdateSection() {
 
     setCheckFailed(false);
     setUpdateCheckLoading(true);
-    addDebugLog(`开始检查更新... (频道: ${mirrorChyanSettings.channel})`);
+    addDebugLog(
+      `开始检查更新... (来源: ${projectInterface.mirrorchyan_rid ? 'Mirror酱' : 'GitHub'}, 频道: ${mirrorChyanSettings.channel})`,
+    );
 
     try {
       const checkOptions = {
-        resourceId: projectInterface.mirrorchyan_rid,
+        resourceId: projectInterface.mirrorchyan_rid || undefined,
         currentVersion: projectInterface.version,
-        cdk: mirrorChyanSettings.cdk || undefined,
+        cdk: projectInterface.mirrorchyan_rid ? mirrorChyanSettings.cdk || undefined : undefined,
         channel: mirrorChyanSettings.channel,
         userAgent: 'MXU',
         githubUrl: projectInterface.github,
@@ -445,7 +463,7 @@ export function UpdateSection() {
     }
   };
 
-  if (!projectInterface?.mirrorchyan_rid) {
+  if (!projectInterface?.mirrorchyan_rid && !projectInterface?.github) {
     return null;
   }
 
@@ -524,83 +542,89 @@ export function UpdateSection() {
               )}
             </div>
 
-            {/* CDK 输入 */}
-            <div className="pt-4 border-t border-border">
-              <div className="flex items-center gap-3 mb-3">
-                <Key className="w-5 h-5 text-accent" />
-                <span className="font-medium text-text-primary">{t('mirrorChyan.cdk')}</span>
-                <button
-                  onClick={() => openMirrorChyanWebsite('mxu_settings')}
-                  className="ml-auto text-xs text-accent hover:underline flex items-center gap-1"
-                >
-                  {t('mirrorChyan.getCdk')}
-                  <ExternalLink className="w-3 h-3" />
-                </button>
-              </div>
-              <div className="relative">
-                <input
-                  ref={cdkInputRef}
-                  type={showCdk ? 'text' : 'password'}
-                  value={mirrorChyanSettings.cdk}
-                  onChange={(e) => handleCdkChange(e.target.value)}
-                  placeholder={t('mirrorChyan.cdkPlaceholder')}
-                  className="w-full px-3 py-2.5 pr-10 rounded-lg bg-bg-tertiary border border-border text-sm text-text-primary placeholder:text-text-muted focus:outline-none focus:ring-2 focus:ring-accent/50"
-                />
-                <button
-                  onClick={() => setShowCdk(!showCdk)}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 text-text-muted hover:text-text-secondary transition-colors"
-                >
-                  {showCdk ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              </div>
-              <div className="mt-3 text-xs text-text-muted leading-relaxed">
-                <p>
+            {/* 有 Mirror酱 ID 时才显示 CDK；否则直接使用 GitHub */}
+            {usesMirrorChyan && (
+              <div className="pt-4 border-t border-border">
+                <div className="flex items-center gap-3 mb-3">
+                  <Key className="w-5 h-5 text-accent" />
+                  <span className="font-medium text-text-primary">{t('mirrorChyan.cdk')}</span>
                   <button
-                    onClick={() => openMirrorChyanWebsite('mxu_settings_hint')}
-                    className="text-accent hover:underline"
+                    onClick={() => openMirrorChyanWebsite('mxu_settings')}
+                    className="ml-auto text-xs text-accent hover:underline flex items-center gap-1"
                   >
-                    {t('mirrorChyan.serviceName')}
+                    {t('mirrorChyan.getCdk')}
+                    <ExternalLink className="w-3 h-3" />
                   </button>
-                  {t('mirrorChyan.cdkHintAfterLink', { projectName })}
-                </p>
+                </div>
+                <div className="relative">
+                  <input
+                    ref={cdkInputRef}
+                    type={showCdk ? 'text' : 'password'}
+                    value={mirrorChyanSettings.cdk}
+                    onChange={(e) => handleCdkChange(e.target.value)}
+                    placeholder={t('mirrorChyan.cdkPlaceholder')}
+                    className="w-full px-3 py-2.5 pr-10 rounded-lg bg-bg-tertiary border border-border text-sm text-text-primary placeholder:text-text-muted focus:outline-none focus:ring-2 focus:ring-accent/50"
+                  />
+                  <button
+                    onClick={() => setShowCdk(!showCdk)}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 text-text-muted hover:text-text-secondary transition-colors"
+                  >
+                    {showCdk ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+                <div className="mt-3 text-xs text-text-muted leading-relaxed">
+                  <p>
+                    <button
+                      onClick={() => openMirrorChyanWebsite('mxu_settings_hint')}
+                      className="text-accent hover:underline"
+                    >
+                      {t('mirrorChyan.serviceName')}
+                    </button>
+                    {t('mirrorChyan.cdkHintAfterLink', { projectName })}
+                  </p>
+                </div>
               </div>
-            </div>
+            )}
 
-            {/* GitHub PAT 输入（仅用于未填 CDK 时的 GitHub 回退路径） */}
-            <div className="pt-4 border-t border-border">
-              <div className="flex items-center gap-3 mb-3">
-                <Github className="w-5 h-5 text-accent" />
-                <span className="font-medium text-text-primary">{t('mirrorChyan.githubPat')}</span>
-                <button
-                  onClick={() => openGithubTokenPage()}
-                  className="ml-auto text-xs text-accent hover:underline flex items-center gap-1"
-                >
-                  {t('mirrorChyan.getGithubPat')}
-                  <ExternalLink className="w-3 h-3" />
-                </button>
+            {/* GitHub PAT：公开仓库可选，私有仓库必填 */}
+            {projectInterface?.github && (
+              <div className="pt-4 border-t border-border">
+                <div className="flex items-center gap-3 mb-3">
+                  <Github className="w-5 h-5 text-accent" />
+                  <span className="font-medium text-text-primary">
+                    {t('mirrorChyan.githubPat')}
+                  </span>
+                  <button
+                    onClick={() => openGithubTokenPage()}
+                    className="ml-auto text-xs text-accent hover:underline flex items-center gap-1"
+                  >
+                    {t('mirrorChyan.getGithubPat')}
+                    <ExternalLink className="w-3 h-3" />
+                  </button>
+                </div>
+                <div className="relative">
+                  <input
+                    type={showGithubPat ? 'text' : 'password'}
+                    value={mirrorChyanSettings.githubPat ?? ''}
+                    onChange={(e) => setMirrorChyanGithubPat(e.target.value)}
+                    placeholder={t('mirrorChyan.githubPatPlaceholder')}
+                    className="w-full px-3 py-2.5 pr-10 rounded-lg bg-bg-tertiary border border-border text-sm text-text-primary placeholder:text-text-muted focus:outline-none focus:ring-2 focus:ring-accent/50"
+                  />
+                  <button
+                    onClick={() => setShowGithubPat(!showGithubPat)}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 text-text-muted hover:text-text-secondary transition-colors"
+                  >
+                    {showGithubPat ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+                <div className="mt-3 text-xs text-text-muted leading-relaxed">
+                  <p>{t('mirrorChyan.githubPatHint')}</p>
+                </div>
               </div>
-              <div className="relative">
-                <input
-                  type={showGithubPat ? 'text' : 'password'}
-                  value={mirrorChyanSettings.githubPat ?? ''}
-                  onChange={(e) => setMirrorChyanGithubPat(e.target.value)}
-                  placeholder={t('mirrorChyan.githubPatPlaceholder')}
-                  className="w-full px-3 py-2.5 pr-10 rounded-lg bg-bg-tertiary border border-border text-sm text-text-primary placeholder:text-text-muted focus:outline-none focus:ring-2 focus:ring-accent/50"
-                />
-                <button
-                  onClick={() => setShowGithubPat(!showGithubPat)}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 text-text-muted hover:text-text-secondary transition-colors"
-                >
-                  {showGithubPat ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              </div>
-              <div className="mt-3 text-xs text-text-muted leading-relaxed">
-                <p>{t('mirrorChyan.githubPatHint')}</p>
-              </div>
-            </div>
+            )}
 
             {/* 代理设置 */}
-            {!isProxyDisabled && (
+            {projectInterface?.github && !isProxyDisabled && (
               <div className="pt-4 border-t border-border">
                 <div className="flex items-center gap-3 mb-3">
                   <Network className="w-5 h-5 text-accent" />
@@ -812,7 +836,7 @@ export function UpdateSection() {
                         startDownload();
                       }}
                       progressBgClass="bg-bg-secondary"
-                      onSlowDownloadHintClick={handleScrollToCdkInput}
+                      onSlowDownloadHintClick={usesMirrorChyan ? handleScrollToCdkInput : undefined}
                     />
                   )}
 

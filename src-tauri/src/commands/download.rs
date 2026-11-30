@@ -3,6 +3,7 @@
 //! 提供流式文件下载功能，支持进度回调和取消
 
 use log::{error, info, warn};
+use std::cmp::Ordering;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -59,59 +60,56 @@ static DOWNLOAD_CANCELLED: AtomicBool = AtomicBool::new(false);
 /// 当前下载的 session ID，用于区分不同的下载任务
 static CURRENT_DOWNLOAD_SESSION: AtomicU64 = AtomicU64::new(0);
 
-/// 根据版本号获取 GitHub Release URL
-///
-/// 使用 GitHub API 获取指定版本的 Release 信息，支持使用 GitHub PAT 和代理
-/// 解析 GitHub API 返回的 JSON 数据，找到与 target_version 匹配的 release，并返回 URL
-#[tauri::command]
-pub async fn get_github_release_by_version(
-    owner: String,
-    repo: String,
-    target_version: String,
-    github_pat: Option<String>,
-    proxy_url: Option<String>,
-) -> Result<Option<GitHubRelease>, String> {
-    let url = format!("https://api.github.com/repos/{}/{}/releases", owner, repo);
-
-    // 构造请求头
+fn build_github_client(proxy_url: Option<&str>) -> Result<reqwest::Client, String> {
     let mut client_builder = reqwest::Client::builder()
         .user_agent("mxu")
         .timeout(std::time::Duration::from_secs(10))
         .connect_timeout(std::time::Duration::from_secs(3));
 
-    // 添加代理配置（如果提供）
-    if let Some(ref proxy) = proxy_url {
-        if !proxy.is_empty() {
-            info!("[检查更新] 使用代理: {}", proxy);
-            info!("[检查更新] 目标: {}", url);
-            let reqwest_proxy = reqwest::Proxy::all(proxy).map_err(|e| {
-                error!("代理配置失败: {} (代理地址: {})", e, proxy);
-                format!(
-                    "代理配置失败: {}。请检查代理格式是否正确（支持 http:// 或 socks5://）",
-                    e
-                )
-            })?;
-            client_builder = client_builder.proxy(reqwest_proxy);
-        }
+    if let Some(proxy) = proxy_url.filter(|proxy| !proxy.is_empty()) {
+        let reqwest_proxy = reqwest::Proxy::all(proxy).map_err(|e| {
+            error!("代理配置失败: {} (代理地址: {})", e, proxy);
+            format!(
+                "代理配置失败: {}。请检查代理格式是否正确（支持 http:// 或 socks5://）",
+                e
+            )
+        })?;
+        client_builder = client_builder.proxy(reqwest_proxy);
     }
 
-    let client = client_builder
+    client_builder
         .build()
-        .map_err(|e| format!("创建 HTTP 客户端失败: {}", e))?;
+        .map_err(|e| format!("创建 HTTP 客户端失败: {}", e))
+}
 
-    let mut request = client
+fn add_github_auth(
+    request: reqwest::RequestBuilder,
+    github_pat: Option<&str>,
+) -> reqwest::RequestBuilder {
+    match github_pat.map(str::trim).filter(|pat| !pat.is_empty()) {
+        Some(pat) => request.header(AUTHORIZATION, format!("Bearer {pat}")),
+        None => request,
+    }
+}
+
+async fn fetch_github_releases(
+    owner: &str,
+    repo: &str,
+    github_pat: Option<&str>,
+    proxy_url: Option<&str>,
+) -> Result<Vec<GitHubRelease>, String> {
+    let url = format!(
+        "https://api.github.com/repos/{}/{}/releases?per_page=100",
+        owner, repo
+    );
+    info!("[检查更新] GitHub Releases: {}", url);
+
+    let client = build_github_client(proxy_url)?;
+    let request = client
         .get(&url)
         .header(ACCEPT, "application/vnd.github.v3+json")
         .header(USER_AGENT, "mxu");
-
-    // 添加 PAT 认证（如果提供）
-    if let Some(pat) = github_pat {
-        if !pat.trim().is_empty() {
-            request = request.header(AUTHORIZATION, format!("token {}", pat.trim()));
-        }
-    }
-
-    let response = request
+    let response = add_github_auth(request, github_pat)
         .send()
         .await
         .map_err(|e| format!("请求失败: {}", e))?;
@@ -120,10 +118,68 @@ pub async fn get_github_release_by_version(
         return Err(format!("GitHub API 错误: {}", response.status()));
     }
 
-    let releases: Vec<GitHubRelease> = response
+    response
         .json()
         .await
-        .map_err(|e| format!("解析 JSON 失败: {}", e))?;
+        .map_err(|e| format!("解析 JSON 失败: {}", e))
+}
+
+fn release_version(tag_name: &str) -> Option<semver::Version> {
+    semver::Version::parse(tag_name.trim_start_matches(['v', 'V'])).ok()
+}
+
+fn sort_releases_by_version(releases: &mut [GitHubRelease]) {
+    // GitHub 已按发布时间倒序返回；semver 仅用于修正发布时间与版本号不一致的情况，
+    // 对非 semver tag 保持 API 原始顺序。
+    releases.sort_by(
+        |a, b| match (release_version(&a.tag_name), release_version(&b.tag_name)) {
+            (Some(a_version), Some(b_version)) => b_version.cmp(&a_version),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => Ordering::Equal,
+        },
+    );
+}
+
+fn select_latest_release(mut releases: Vec<GitHubRelease>, channel: &str) -> Option<GitHubRelease> {
+    releases.retain(|release| !release.draft && (channel == "beta" || !release.prerelease));
+    sort_releases_by_version(&mut releases);
+    releases.into_iter().next()
+}
+
+fn is_github_download_url(url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    let path = parsed.path();
+    match parsed.host_str() {
+        Some(host)
+            if host.eq_ignore_ascii_case("api.github.com")
+                && path.starts_with("/repos/")
+                && path.contains("/releases/assets/") =>
+        {
+            true
+        }
+        Some(host)
+            if host.eq_ignore_ascii_case("github.com") && path.contains("/releases/download/") =>
+        {
+            true
+        }
+        _ => false,
+    }
+}
+
+/// 根据版本号获取 GitHub Release
+#[tauri::command]
+pub async fn get_github_release_by_version(
+    owner: String,
+    repo: String,
+    target_version: String,
+    github_pat: Option<String>,
+    proxy_url: Option<String>,
+) -> Result<Option<GitHubRelease>, String> {
+    let releases =
+        fetch_github_releases(&owner, &repo, github_pat.as_deref(), proxy_url.as_deref()).await?;
 
     let normalize = |v: &str| {
         v.trim_start_matches(|c| c == 'v' || c == 'V')
@@ -135,13 +191,30 @@ pub async fn get_github_release_by_version(
         if normalize(&release.tag_name) == target_normalized {
             info!(
                 "找到匹配的 Release: {} (tag: {})",
-                release.name, release.tag_name
+                release.name.as_deref().unwrap_or(&release.tag_name),
+                release.tag_name
             );
             return Ok(Some(release));
         }
     }
     warn!("未找到匹配的 Release: target_version={}", target_version);
     Ok(None)
+}
+
+/// 获取指定频道的最新 GitHub Release。
+///
+/// `stable` 只返回正式版，`beta` 同时包含预发布版；草稿始终排除。
+#[tauri::command]
+pub async fn get_latest_github_release(
+    owner: String,
+    repo: String,
+    channel: String,
+    github_pat: Option<String>,
+    proxy_url: Option<String>,
+) -> Result<Option<GitHubRelease>, String> {
+    let releases =
+        fetch_github_releases(&owner, &repo, github_pat.as_deref(), proxy_url.as_deref()).await?;
+    Ok(select_latest_release(releases, &channel))
 }
 
 /// 流式下载文件，支持进度回调和取消
@@ -159,6 +232,7 @@ pub async fn download_file(
     save_path: String,
     total_size: Option<u64>,
     proxy_url: Option<String>,
+    github_pat: Option<String>,
 ) -> Result<DownloadResult, String> {
     use futures_util::StreamExt;
     use std::io::Write;
@@ -210,8 +284,20 @@ pub async fn download_file(
         .build()
         .map_err(|e| format!("创建 HTTP 客户端失败: {}", e))?;
 
-    let response = client
-        .get(&url)
+    let mut request = client.get(&url);
+    if url.starts_with("https://api.github.com/repos/") && url.contains("/releases/assets/") {
+        request = request.header(ACCEPT, "application/octet-stream");
+    }
+    if github_pat
+        .as_deref()
+        .is_some_and(|pat| !pat.trim().is_empty())
+    {
+        if is_github_download_url(&url) {
+            request = add_github_auth(request, github_pat.as_deref());
+        }
+    }
+
+    let response = request
         .send()
         .await
         .map_err(|e| format!("请求失败: {}", e))?;
@@ -600,4 +686,68 @@ fn parse_content_disposition(header: &str) -> Option<String> {
     }
 
     None
+}
+
+#[cfg(test)]
+mod github_update_tests {
+    use super::*;
+
+    fn release(tag_name: &str, prerelease: bool, draft: bool) -> GitHubRelease {
+        GitHubRelease {
+            tag_name: tag_name.to_string(),
+            name: Some(tag_name.to_string()),
+            body: None,
+            prerelease,
+            draft,
+            assets: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn stable_channel_skips_prerelease_and_draft_releases() {
+        let selected = select_latest_release(
+            vec![
+                release("v3.0.0-beta.1", true, false),
+                release("v4.0.0", false, true),
+                release("v2.1.0", false, false),
+                release("v2.0.0", false, false),
+            ],
+            "stable",
+        )
+        .expect("stable release");
+
+        assert_eq!(selected.tag_name, "v2.1.0");
+    }
+
+    #[test]
+    fn beta_channel_selects_the_highest_semver_release() {
+        let selected = select_latest_release(
+            vec![
+                release("v2.0.0", false, false),
+                release("v2.1.0-beta.2", true, false),
+                release("v2.1.0-beta.1", true, false),
+            ],
+            "beta",
+        )
+        .expect("beta release");
+
+        assert_eq!(selected.tag_name, "v2.1.0-beta.2");
+    }
+
+    #[test]
+    fn pat_is_only_attached_to_github_hosts() {
+        assert!(is_github_download_url(
+            "https://api.github.com/repos/owner/repo/releases/assets/1"
+        ));
+        assert!(is_github_download_url(
+            "https://github.com/owner/repo/releases/download/v1/file.zip"
+        ));
+        assert!(!is_github_download_url(
+            "https://github.com.example.com/owner/repo/file.zip"
+        ));
+        assert!(!is_github_download_url("https://example.com/file.zip"));
+        assert!(!is_github_download_url(
+            "https://github.com/settings/personal-access-tokens"
+        ));
+    }
 }

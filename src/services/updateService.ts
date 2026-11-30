@@ -125,18 +125,21 @@ interface MirrorChyanApiResponse {
 }
 
 // GitHub Release API 响应类型
-interface GitHubRelease {
+export interface GitHubRelease {
   tag_name: string;
-  name: string;
-  body: string;
+  name: string | null;
+  body: string | null;
   prerelease: boolean;
+  draft: boolean;
   assets: GitHubAsset[];
 }
 
-interface GitHubAsset {
+export interface GitHubAsset {
   name: string;
   size: number;
   browser_download_url: string;
+  /** GitHub REST API asset URL；私有仓库下载时使用。 */
+  url: string;
 }
 
 // 获取操作系统类型（以后端真实 OS 为准；后端未知时回退到浏览器平台，仅纯前端 dev 预览）
@@ -251,7 +254,7 @@ async function buildUserAgent(): Promise<string> {
 }
 
 export interface CheckUpdateOptions {
-  resourceId: string; // mirrorchyan_rid
+  resourceId?: string; // mirrorchyan_rid；为空时直接使用 GitHub
   currentVersion: string; // 当前版本
   cdk?: string; // MirrorChyan CDK
   channel?: UpdateChannel; // 更新频道
@@ -411,17 +414,46 @@ export interface LatestReleaseNote {
 }
 
 /**
- * 获取当前频道最新版本的更新日志
- * 带 current_version 且已是最新版本时 Mirror酱 只返回占位文本，因此这里不传 current_version；
- * 也不传 cdk，避免返回下载地址
+ * 获取当前频道最新版本的更新日志。
+ * 有 Mirror酱 ID 时仍使用 Mirror酱；否则直接读取 GitHub 最新 Release。
  */
 export async function fetchLatestReleaseNote(options: {
-  resourceId: string;
+  resourceId?: string;
+  githubUrl?: string;
+  githubPat?: string;
+  proxyUrl?: string;
   channel?: UpdateChannel;
   userAgent?: string;
 }): Promise<LatestReleaseNote | null> {
-  const { resourceId, channel = 'stable', userAgent = 'MXU' } = options;
-  if (!resourceId) return null;
+  const {
+    resourceId,
+    githubUrl,
+    githubPat,
+    proxyUrl,
+    channel = 'stable',
+    userAgent = 'MXU',
+  } = options;
+
+  if (!resourceId) {
+    if (!githubUrl) return null;
+    const parsed = parseGitHubUrl(githubUrl);
+    if (!parsed) return null;
+
+    log.info(`获取 GitHub 最新版本更新日志: ${parsed.owner}/${parsed.repo}, 频道: ${channel}`);
+    const release = await getLatestGitHubRelease(
+      parsed.owner,
+      parsed.repo,
+      channel,
+      githubPat,
+      proxyUrl,
+    );
+    if (!release) return null;
+    return {
+      versionName: release.tag_name,
+      releaseNote: release.body || '',
+      channel: release.prerelease ? 'beta' : 'stable',
+    };
+  }
 
   const params = new URLSearchParams();
   params.set('user_agent', userAgent);
@@ -534,11 +566,11 @@ export function openMirrorChyanWebsite(source?: string) {
 }
 
 /**
- * 打开 GitHub Token 生成页（用于提升 GitHub API 限额）
+ * 打开 GitHub 细粒度 Token 生成页（私有仓库需要 Contents 读取权限）
  * 使用系统默认浏览器打开
  */
 export function openGithubTokenPage() {
-  openUrl('https://github.com/settings/tokens').catch((err) => {
+  openUrl('https://github.com/settings/personal-access-tokens/new').catch((err) => {
     log.error('Failed to open URL:', err);
   });
 }
@@ -548,11 +580,37 @@ export function openGithubTokenPage() {
  * 支持格式: https://github.com/owner/repo 或 https://github.com/owner/repo.git
  */
 function parseGitHubUrl(url: string): { owner: string; repo: string } | null {
-  const match = url.match(/github\.com\/([^/]+)\/([^/.]+)/);
-  if (match) {
-    return { owner: match[1], repo: match[2] };
+  try {
+    const parsed = new URL(url);
+    if (parsed.hostname !== 'github.com' && parsed.hostname !== 'www.github.com') {
+      return null;
+    }
+    const [owner, rawRepo] = parsed.pathname.split('/').filter(Boolean);
+    const repo = rawRepo?.replace(/\.git$/i, '');
+    return owner && repo ? { owner, repo } : null;
+  } catch {
+    return null;
   }
-  return null;
+}
+
+/**
+ * 获取指定频道的最新 GitHub Release。
+ * 错误会向上抛出，便于设置页区分无 Release 与网络 / PAT 鉴权失败。
+ */
+async function getLatestGitHubRelease(
+  owner: string,
+  repo: string,
+  channel: UpdateChannel,
+  githubPat?: string,
+  proxyUrl?: string,
+): Promise<GitHubRelease | null> {
+  return invoke<GitHubRelease | null>('get_latest_github_release', {
+    owner,
+    repo,
+    channel,
+    githubPat: githubPat || null,
+    proxyUrl: proxyUrl || null,
+  });
 }
 
 /**
@@ -762,7 +820,9 @@ export async function getGitHubDownloadUrl(
     if (asset) {
       log.info(`匹配到 GitHub 下载文件: ${asset.name}`);
       return {
-        url: asset.browser_download_url,
+        // 私有仓库必须使用 REST API 资产地址，下载命令会附加 PAT 与
+        // `Accept: application/octet-stream`；公开仓库同样可用。
+        url: asset.url,
         size: asset.size,
         filename: asset.name,
       };
@@ -791,12 +851,78 @@ export async function getGitHubDownloadUrl(
   return null;
 }
 
+export interface CheckGitHubUpdateOptions {
+  githubUrl: string;
+  currentVersion: string;
+  channel?: UpdateChannel;
+  githubPat?: string;
+  proxyUrl?: string;
+}
+
+/**
+ * 直接从 GitHub Release 检查更新，不依赖 Mirror酱 ID。
+ */
+export async function checkGitHubUpdate(
+  options: CheckGitHubUpdateOptions,
+): Promise<UpdateInfo | null> {
+  const { githubUrl, currentVersion, channel = 'stable', githubPat, proxyUrl } = options;
+  const parsed = parseGitHubUrl(githubUrl);
+  if (!parsed) {
+    throw new Error(`无法解析 GitHub 仓库地址: ${githubUrl}`);
+  }
+
+  log.info(
+    `检查 GitHub 更新: ${parsed.owner}/${parsed.repo}, 当前版本: ${currentVersion}, 频道: ${channel}`,
+  );
+  const release = await getLatestGitHubRelease(
+    parsed.owner,
+    parsed.repo,
+    channel,
+    githubPat,
+    proxyUrl,
+  );
+  if (!release) {
+    log.warn('GitHub 仓库没有匹配当前频道的 Release');
+    return null;
+  }
+
+  const hasUpdate = compareVersions(release.tag_name, currentVersion) > 0;
+  const result: UpdateInfo = {
+    hasUpdate,
+    versionName: release.tag_name,
+    releaseNote: release.body || '',
+    updateType: 'full',
+    channel: release.prerelease ? 'beta' : 'stable',
+    downloadSource: 'github',
+  };
+
+  if (!hasUpdate) {
+    log.info(`GitHub 更新检查完成: 当前已是最新版本 ${release.tag_name}`);
+    return result;
+  }
+
+  const asset = await matchGitHubAsset(release.assets);
+  if (!asset) {
+    log.warn(`GitHub Release ${release.tag_name} 未找到匹配当前系统/架构的资产`);
+    return result;
+  }
+
+  log.info(`匹配到 GitHub 私有/公开 Release 资产: ${asset.name}`);
+  return {
+    ...result,
+    downloadUrl: asset.url,
+    fileSize: asset.size,
+    filename: asset.name,
+  };
+}
+
 interface DownloadUpdateOptions {
   url: string;
   savePath: string;
   totalSize?: number;
   onProgress?: (progress: DownloadProgress) => void;
   proxySettings?: ProxySettings; // 代理设置
+  githubPat?: string; // 私有仓库 Release 资产下载所需的 PAT
 }
 
 // 当前下载的保存路径，用于取消时清理临时文件
@@ -847,7 +973,7 @@ export async function downloadUpdate(
     return { success: false };
   }
 
-  const { url, savePath, totalSize, onProgress, proxySettings } = options;
+  const { url, savePath, totalSize, onProgress, proxySettings, githubPat } = options;
 
   log.info(`开始下载更新: ${url}`);
   log.info(`保存路径: ${savePath}`);
@@ -866,6 +992,7 @@ export async function downloadUpdate(
     const downloadPromise = downloadWithProxy(url, savePath, {
       totalSize,
       proxyUrl: proxySettings?.url,
+      githubPat,
     });
 
     // 监听 Rust 后端发送的下载进度事件
@@ -938,7 +1065,8 @@ export interface CheckAndDownloadOptions extends CheckUpdateOptions {
 
 /**
  * 检查更新并获取下载信息
- * 始终使用 Mirror酱 检查更新，根据是否有 CDK 决定下载来源
+ * 有 Mirror酱 ID 时使用 Mirror酱，并根据是否有 CDK 决定下载来源；
+ * 没有 Mirror酱 ID 时直接使用 GitHub Release。
  */
 export async function checkAndPrepareDownload(
   options: CheckAndDownloadOptions,
@@ -950,6 +1078,21 @@ export async function checkAndPrepareDownload(
   }
 
   const { githubUrl, cdk, channel, githubPat, projectName, proxyUrl, ...checkOptions } = options;
+
+  if (!checkOptions.resourceId) {
+    if (!githubUrl) {
+      log.warn('未配置 GitHub 仓库地址，无法检查更新');
+      return null;
+    }
+    log.info('未配置 Mirror酱 ID，直接使用 GitHub 检查更新');
+    return checkGitHubUpdate({
+      githubUrl,
+      currentVersion: checkOptions.currentVersion,
+      channel,
+      githubPat,
+      proxyUrl,
+    });
+  }
 
   // 始终使用 Mirror酱 检查更新
   const updateInfo = await checkUpdate({ ...checkOptions, cdk, channel });

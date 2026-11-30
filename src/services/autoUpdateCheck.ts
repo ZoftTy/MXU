@@ -34,7 +34,7 @@ export async function runAutoUpdateCheck(
   { getState, checkAndPrepareDownload, onResult, isCancelled }: AutoUpdateCheckDependencies,
 ): Promise<void> {
   const { mirrorchyan_rid: resourceId, version: currentVersion, github, name } = project;
-  if (!resourceId || !currentVersion || isCancelled?.()) return;
+  if ((!resourceId && !github) || !currentVersion || isCancelled?.()) return;
 
   const state = getState();
   if (state.updateCheckLoading || isUpdateBusy(state)) return;
@@ -45,7 +45,7 @@ export async function runAutoUpdateCheck(
     const result = await checkAndPrepareDownload({
       resourceId,
       currentVersion,
-      cdk: mirrorChyanSettings.cdk || undefined,
+      cdk: resourceId ? mirrorChyanSettings.cdk || undefined : undefined,
       channel: mirrorChyanSettings.channel,
       userAgent: 'MXU',
       githubUrl: github,
@@ -55,14 +55,16 @@ export async function runAutoUpdateCheck(
     });
 
     const current = getState();
+    const currentProject = current.projectInterface;
     // 比较实际参数，避免其他客户端同步等价配置时误丢弃结果。
     if (
       isCancelled?.() ||
       isUpdateBusy(current) ||
-      current.projectInterface?.mirrorchyan_rid !== resourceId ||
-      current.projectInterface.version !== currentVersion ||
-      current.projectInterface.github !== github ||
-      current.projectInterface.name !== name ||
+      !currentProject ||
+      currentProject.mirrorchyan_rid !== resourceId ||
+      currentProject.version !== currentVersion ||
+      currentProject.github !== github ||
+      currentProject.name !== name ||
       current.mirrorChyanSettings.cdk !== mirrorChyanSettings.cdk ||
       current.mirrorChyanSettings.channel !== mirrorChyanSettings.channel ||
       current.mirrorChyanSettings.githubPat !== mirrorChyanSettings.githubPat ||

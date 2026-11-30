@@ -506,7 +506,7 @@ function AppContent() {
         const proxyForDownload = proxySettingsForUpdateDownload(
           updateResult.downloadSource,
           appState.proxySettings,
-          appState.mirrorChyanSettings.cdk,
+          appState.projectInterface?.mirrorchyan_rid ? appState.mirrorChyanSettings.cdk : '',
         );
 
         const result = await downloadUpdate({
@@ -514,6 +514,7 @@ function AppContent() {
           savePath,
           totalSize: updateResult.fileSize,
           proxySettings: proxyForDownload,
+          githubPat: appState.mirrorChyanSettings.githubPat,
           onProgress: (progress: DownloadProgress) => {
             setDownloadProgress(progress);
           },
@@ -600,7 +601,7 @@ function AppContent() {
       return;
     }
     if (
-      !projectInterface?.mirrorchyan_rid ||
+      (!projectInterface?.mirrorchyan_rid && !projectInterface?.github) ||
       !projectInterface.version ||
       isDebugVersion(projectInterface.version)
     ) {
@@ -1182,7 +1183,10 @@ function AppContent() {
       }
 
       // 自动检查更新并下载（调试版本跳过，MXU 开发模式跳过）
-      if (result.interface.mirrorchyan_rid && result.interface.version) {
+      if (
+        (result.interface.mirrorchyan_rid || result.interface.github) &&
+        result.interface.version
+      ) {
         if (import.meta.env.DEV) {
           log.info('MXU 开发模式，跳过自动更新检查');
         } else if (isDebugVersion(result.interface.version)) {

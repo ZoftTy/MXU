@@ -69,7 +69,7 @@ export function UpdatePanel({ onClose, anchorRef }: UpdatePanelProps) {
       const proxyForDownload = proxySettingsForUpdateDownload(
         updateInfo.downloadSource,
         proxySettings,
-        mirrorChyanSettings.cdk,
+        useAppStore.getState().projectInterface?.mirrorchyan_rid ? mirrorChyanSettings.cdk : '',
       );
 
       const result = await downloadUpdate({
@@ -77,6 +77,7 @@ export function UpdatePanel({ onClose, anchorRef }: UpdatePanelProps) {
         savePath,
         totalSize: updateInfo.fileSize,
         proxySettings: proxyForDownload,
+        githubPat: mirrorChyanSettings.githubPat,
         onProgress: (progress: DownloadProgress) => {
           setDownloadProgress(progress);
         },
@@ -108,6 +109,7 @@ export function UpdatePanel({ onClose, anchorRef }: UpdatePanelProps) {
     updateInfo,
     proxySettings,
     mirrorChyanSettings.cdk,
+    mirrorChyanSettings.githubPat,
     setDownloadStatus,
     setDownloadProgress,
     setDownloadSavePath,

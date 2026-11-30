@@ -200,3 +200,30 @@ test('startup check forwards the configured GitHub PAT to the download request',
   assert.equal(check.requests[0].githubPat, 'ghp_example');
   assert.equal(check.requests[0].projectName, 'Example');
 });
+
+test('projects without a MirrorChyan ID use GitHub directly', async () => {
+  const check = createCheck();
+  const githubOnlyProject: ProjectInterface = {
+    ...check.project,
+    mirrorchyan_rid: undefined,
+  };
+  check.setState({
+    projectInterface: githubOnlyProject,
+    mirrorChyanSettings: {
+      cdk: 'stale-cdk',
+      channel: 'beta',
+      githubPat: 'github_pat_example',
+    },
+  });
+
+  const request = runAutoUpdateCheck(githubOnlyProject, check.dependencies);
+  check.resolve(null);
+  await request;
+
+  assert.equal(check.requests.length, 1);
+  assert.equal(check.requests[0].resourceId, undefined);
+  assert.equal(check.requests[0].cdk, undefined);
+  assert.equal(check.requests[0].githubUrl, 'https://github.com/example/app');
+  assert.equal(check.requests[0].githubPat, 'github_pat_example');
+  assert.equal(check.requests[0].channel, 'beta');
+});

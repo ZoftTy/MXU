@@ -1006,15 +1006,19 @@ pub struct SystemInfo {
 pub struct GitHubAsset {
     pub name: String,
     pub browser_download_url: String,
+    /// GitHub REST API asset URL. Private repositories require this URL together
+    /// with an Authorization header and `Accept: application/octet-stream`.
+    pub url: String,
     pub size: u64,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct GitHubRelease {
     pub tag_name: String,
-    pub name: String,
+    pub name: Option<String>,
     pub body: Option<String>,
     pub prerelease: bool,
+    pub draft: bool,
     pub assets: Vec<GitHubAsset>,
 }
 
