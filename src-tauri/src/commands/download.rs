@@ -3,7 +3,6 @@
 //! 提供流式文件下载功能，支持进度回调和取消
 
 use log::{error, info, warn};
-use std::cmp::Ordering;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -134,9 +133,9 @@ fn sort_releases_by_version(releases: &mut [GitHubRelease]) {
     releases.sort_by(
         |a, b| match (release_version(&a.tag_name), release_version(&b.tag_name)) {
             (Some(a_version), Some(b_version)) => b_version.cmp(&a_version),
-            (Some(_), None) => Ordering::Less,
-            (None, Some(_)) => Ordering::Greater,
-            (None, None) => Ordering::Equal,
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => std::cmp::Ordering::Equal,
         },
     );
 }
