@@ -1,5 +1,6 @@
 import i18n, { getInterfaceLangKey, setLanguage as setI18nLanguage } from '@/i18n';
 import { saveConfig } from '@/services/configService';
+import { normalizeSavedLocalConnection } from '@/utils/localControllerConnection';
 import { maaService } from '@/services/maaService';
 import { isTelemetryBlockedByBuild, setTelemetryEnabled } from '@/services/telemetryService';
 import {
@@ -57,6 +58,7 @@ import {
 import { loggers } from '@/utils/logger';
 import { findSwitchCase } from '@/utils/optionHelpers';
 import { create } from 'zustand';
+import { generateTaskPipelineOverride } from '@/utils/pipelineOverride';
 import { subscribeWithSelector } from 'zustand/middleware';
 
 import { clearLogsOnBackend, logToStdout, pushLogToBackend } from '@/utils/logStdout';
@@ -80,12 +82,31 @@ import {
   isTaskCompatible,
   sanitizeOptionValues,
 } from './helpers';
-import { persistRuntimeLogs } from '@/utils/runtimeLogPersistence';
+import { captureRunLog } from '@/services/runHistoryService';
 import { cacheTaskEnabledForController } from '@/utils/taskControllerCache';
+import { TaskViewStateSync } from '@/utils/taskViewStateSync';
 import { isPresetCompatible } from '@/utils/presetCompatibility';
 import { setLogSecretProvider, redactLogText } from '@/utils/logSecrets';
 // 从独立模块导入类型和辅助函数
 import type { AppState, LogEntry, TaskRunStatus } from './types';
+
+function validateQueuedTask(state: AppState, instanceId: string, task: SelectedTask): boolean {
+  const { controllerName, resourceName } = getCurrentControllerAndResource(state, instanceId);
+  try {
+    generateTaskPipelineOverride(
+      task,
+      state.projectInterface,
+      controllerName,
+      resourceName,
+      state.globalOptionValues,
+    );
+    return true;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    void import('sonner').then(({ toast }) => toast.error(message));
+    return false;
+  }
+}
 
 /** 低于该速度（字节/秒）视为慢速下载 */
 const SLOW_DOWNLOAD_SPEED_BPS = 1024 * 1024;
@@ -229,6 +250,9 @@ export type {
 // 最近关闭列表最大条目数
 const MAX_RECENTLY_CLOSED = 30;
 
+// 任务折叠状态：本端视图与写回共享配置的值分开管理，见 TaskViewStateSync
+const taskViewSync = new TaskViewStateSync();
+
 export const useAppStore = create<AppState>()(
   subscribeWithSelector((set, get) => ({
     // 启动流程完成前禁止落盘，避免空状态覆盖已有配置
@@ -290,8 +314,6 @@ export const useAppStore = create<AppState>()(
       set({
         maxLogsPerInstance: Math.max(100, Math.min(10000, Math.floor(value))),
       });
-      const state = get();
-      persistRuntimeLogs(state.instanceLogs, state.maxLogsPerInstance);
     },
     setAutoClearLogsOnLaunch: (enabled) => {
       set({ autoClearLogsOnLaunch: enabled });
@@ -511,6 +533,10 @@ export const useAppStore = create<AppState>()(
     },
 
     removeInstance: (id) => {
+      const usesChildSession = get().instances.some(
+        (instance) =>
+          instance.id === id && instance.savedDevice?.localConnection?.type === 'Win32ChildSession',
+      );
       get().clearControllerRuntimeState(id);
 
       set((state) => {
@@ -570,6 +596,13 @@ export const useAppStore = create<AppState>()(
           ...autoStartUpdate,
         };
       });
+
+      if (usesChildSession) {
+        // The instance owns an exclusive Windows Provider even after its tab disappears.
+        void maaService.destroyInstance(id).catch((err) => {
+          loggers.app.warn(`关闭实例 ${id} 的 Windows 子会话失败`, err);
+        });
+      }
     },
 
     setActiveInstance: (id) => set({ activeInstanceId: id }),
@@ -629,6 +662,13 @@ export const useAppStore = create<AppState>()(
         expanded: shouldExpand, // 有选项或描述的任务自动展开
       };
 
+      const state = get();
+      if (
+        state.instances.find((i) => i.id === instanceId)?.isRunning &&
+        !validateQueuedTask(state, instanceId, newTask)
+      )
+        return;
+
       set((state) => ({
         instances: state.instances.map((i) =>
           i.id === instanceId
@@ -644,6 +684,7 @@ export const useAppStore = create<AppState>()(
         lastAddedTaskId: newTask.id, // 记录最近添加的任务 ID
         animatingTaskIds: [...state.animatingTaskIds, newTask.id], // 加入动画列表
       }));
+      return newTask;
     },
 
     // v2.3.0: 应用预设配置到实例
@@ -897,7 +938,8 @@ export const useAppStore = create<AppState>()(
         ),
       })),
 
-    toggleTaskExpanded: (instanceId, taskId) =>
+    toggleTaskExpanded: (instanceId, taskId) => {
+      taskViewSync.markChanged(taskId);
       set((state) => ({
         instances: state.instances.map((i) =>
           i.id === instanceId
@@ -909,9 +951,11 @@ export const useAppStore = create<AppState>()(
               }
             : i,
         ),
-      })),
+      }));
+    },
 
-    toggleOptionCollapsed: (instanceId, taskId, optionKey) =>
+    toggleOptionCollapsed: (instanceId, taskId, optionKey) => {
+      taskViewSync.markChanged(taskId);
       set((state) => ({
         instances: state.instances.map((i) =>
           i.id === instanceId
@@ -931,7 +975,34 @@ export const useAppStore = create<AppState>()(
               }
             : i,
         ),
-      })),
+      }));
+    },
+
+    // 显式设置折叠状态：顶层分组缺省折叠（不落库），
+    // 若沿用 toggle 语义，首次点击会因「缺省值未存储」而算反。
+    setOptionCollapsed: (instanceId, taskId, optionKey, collapsed) => {
+      taskViewSync.markChanged(taskId);
+      set((state) => ({
+        instances: state.instances.map((i) =>
+          i.id === instanceId
+            ? {
+                ...i,
+                selectedTasks: i.selectedTasks.map((t) =>
+                  t.id === taskId
+                    ? {
+                        ...t,
+                        collapsedOptions: {
+                          ...(t.collapsedOptions ?? {}),
+                          [optionKey]: collapsed,
+                        },
+                      }
+                    : t,
+                ),
+              }
+            : i,
+        ),
+      }));
+    },
 
     setTaskOptionValue: (instanceId, taskId, optionKey, value) => {
       const pi = get().projectInterface;
@@ -981,7 +1052,13 @@ export const useAppStore = create<AppState>()(
                 }
               }
 
-              return { ...t, optionValues: newOptionValues };
+              const updated = { ...t, optionValues: newOptionValues };
+              if (
+                state.instanceTaskRunStatus[instanceId]?.[taskId] === 'pending' &&
+                !validateQueuedTask(state, instanceId, updated)
+              )
+                return t;
+              return updated;
             }),
           };
         }),
@@ -1053,7 +1130,10 @@ export const useAppStore = create<AppState>()(
         };
       }),
 
-    collapseAllTasks: (instanceId, expanded) =>
+    collapseAllTasks: (instanceId, expanded) => {
+      get()
+        .instances.find((i) => i.id === instanceId)
+        ?.selectedTasks.forEach((t) => taskViewSync.markChanged(t.id));
       set((state) => ({
         instances: state.instances.map((i) =>
           i.id === instanceId
@@ -1063,7 +1143,8 @@ export const useAppStore = create<AppState>()(
               }
             : i,
         ),
-      })),
+      }));
+    },
 
     renameTask: (instanceId, taskId, newName) =>
       set((state) => ({
@@ -1323,7 +1404,9 @@ export const useAppStore = create<AppState>()(
 
       // 折叠状态本地优先：其他客户端修改配置触发 importConfig 时沿用内存中的值，
       // 只有冷启动（内存为空）才回落到配置里持久化的值，避免别的端把当前正在看的面板收起来。
+      // 写回配置时仍沿用快照中的值（见 taskViewSync），否则视图不同的客户端会互相覆盖。
       // 运行状态则纯属本地，不随配置同步。
+      taskViewSync.adopt(config.instances.flatMap((inst) => inst.tasks));
       const prevRunningByInstance = new Map<string, boolean>();
       const prevExpandedByTask = new Map<string, boolean>();
       const prevCollapsedByTask = new Map<string, Record<string, boolean> | undefined>();
@@ -1450,7 +1533,7 @@ export const useAppStore = create<AppState>()(
           resourceId: inst.resourceId,
           controllerName: inst.controllerName,
           resourceName: inst.resourceName,
-          savedDevice: inst.savedDevice,
+          savedDevice: normalizeSavedLocalConnection(inst.savedDevice),
           selectedTasks: savedTasks,
           isRunning: prevRunningByInstance.get(inst.id) ?? false,
           schedulePolicies: normalizeSchedulePolicies(inst),
@@ -1623,6 +1706,7 @@ export const useAppStore = create<AppState>()(
         },
         recentlyClosed: (config.recentlyClosed || []).map((rc) => ({
           ...rc,
+          savedDevice: normalizeSavedLocalConnection(rc.savedDevice),
           tasks: rc.tasks.map((t) =>
             isMxuSpecialTask(t.taskName)
               ? t
@@ -1674,6 +1758,8 @@ export const useAppStore = create<AppState>()(
     // MaaFramework 状态
     maaInitialized: false,
     maaVersion: null,
+    localControllerAccess: isTauri(),
+    setLocalControllerAccess: (allowed) => set({ localControllerAccess: allowed }),
     setMaaInitialized: (initialized, version) =>
       set({
         maaInitialized: initialized,
@@ -1682,9 +1768,40 @@ export const useAppStore = create<AppState>()(
 
     // 实例运行时状态
     instanceConnectionStatus: {},
+    localConnectionAttempts: {},
+    beginLocalConnectionAttempt: (instanceId) => {
+      const state = get();
+      if (
+        state.localConnectionAttempts[instanceId] ||
+        !state.instances.some((i) => i.id === instanceId)
+      ) {
+        return undefined;
+      }
+      const attempt = Symbol();
+      set({
+        localConnectionAttempts: { ...state.localConnectionAttempts, [instanceId]: attempt },
+        instanceConnectionStatus: { ...state.instanceConnectionStatus, [instanceId]: 'Connecting' },
+      });
+      return attempt;
+    },
+    finishLocalConnectionAttempt: (instanceId, attempt, status) => {
+      const state = get();
+      if (state.localConnectionAttempts[instanceId] !== attempt) return false;
+      const { [instanceId]: _finished, ...remaining } = state.localConnectionAttempts;
+      set({
+        localConnectionAttempts: remaining,
+        instanceConnectionStatus: { ...state.instanceConnectionStatus, [instanceId]: status },
+      });
+      return true;
+    },
+    cancelLocalConnectionAttempt: (instanceId) => {
+      const attempt = get().localConnectionAttempts[instanceId];
+      if (attempt) get().finishLocalConnectionAttempt(instanceId, attempt, 'Disconnected');
+    },
     instanceResourceLoaded: {},
     instanceCurrentTaskId: {},
     instanceTaskStatus: {},
+    instanceStarting: {},
 
     setInstanceConnectionStatus: (instanceId, status) => {
       const previousStatus = get().instanceConnectionStatus[instanceId];
@@ -1723,6 +1840,22 @@ export const useAppStore = create<AppState>()(
           [instanceId]: status,
         },
       })),
+
+    beginInstanceStarting: (instanceId) =>
+      set((state) => ({
+        instanceStarting: {
+          ...state.instanceStarting,
+          [instanceId]: (state.instanceStarting[instanceId] ?? 0) + 1,
+        },
+      })),
+
+    endInstanceStarting: (instanceId) =>
+      set((state) => {
+        const { [instanceId]: count = 0, ...rest } = state.instanceStarting;
+        return {
+          instanceStarting: count > 1 ? { ...rest, [instanceId]: count - 1 } : rest,
+        };
+      }),
 
     // 选中的控制器和资源
     selectedController: {},
@@ -1768,7 +1901,11 @@ export const useAppStore = create<AppState>()(
             };
           });
 
-          return { ...instance, controllerName, selectedTasks: updatedTasks };
+          // 保存的设备属于旧控制器，切换后清空，避免按旧窗口/设备名自动连接失败
+          const savedDevice =
+            previousControllerName === controllerName ? instance.savedDevice : undefined;
+
+          return { ...instance, controllerName, selectedTasks: updatedTasks, savedDevice };
         });
 
         return {
@@ -1814,7 +1951,11 @@ export const useAppStore = create<AppState>()(
     // 保存设备信息到实例
     setInstanceSavedDevice: (instanceId, savedDevice) =>
       set((state) => ({
-        instances: state.instances.map((i) => (i.id === instanceId ? { ...i, savedDevice } : i)),
+        instances: state.instances.map((i) =>
+          i.id === instanceId
+            ? { ...i, savedDevice: normalizeSavedLocalConnection(savedDevice) }
+            : i,
+        ),
       })),
 
     addPreAction: (
@@ -1927,7 +2068,11 @@ export const useAppStore = create<AppState>()(
     restoreBackendStates: (states, options) =>
       set((currentState) => {
         const skipRunning = options?.skipRunningState ?? false;
-        const connectionStatus: Record<string, ConnectionStatus> = {};
+        // Login and handshake are pending in this client, including before PUT
+        // creates the backend instance. A snapshot cannot finish our request.
+        const connectionStatus: Record<string, ConnectionStatus> = Object.fromEntries(
+          Object.keys(currentState.localConnectionAttempts).map((id) => [id, 'Connecting']),
+        );
         const resourceLoaded: Record<string, boolean> = {};
         const taskStatus: Record<string, TaskStatus | null> = {};
         const instanceTaskRunStatus: Record<string, Record<string, TaskRunStatus>> = {};
@@ -1946,7 +2091,9 @@ export const useAppStore = create<AppState>()(
         });
 
         for (const [instanceId, state] of Object.entries(states.instances)) {
-          connectionStatus[instanceId] = state.connected ? 'Connected' : 'Disconnected';
+          if (!currentState.localConnectionAttempts[instanceId]) {
+            connectionStatus[instanceId] = state.connected ? 'Connected' : 'Disconnected';
+          }
           resourceLoaded[instanceId] = state.resourceLoaded;
 
           // 从后端 task_run_state 恢复任务运行状态
@@ -2367,6 +2514,8 @@ export const useAppStore = create<AppState>()(
         const { [instanceId]: _removedCtrlIds, ...restInstanceCtrlIds } = state.instanceCtrlIds;
         const { [instanceId]: _removedConnectionStatus, ...restConnectionStatus } =
           state.instanceConnectionStatus;
+        const { [instanceId]: _removedAttempt, ...restConnectionAttempts } =
+          state.localConnectionAttempts;
         const { [instanceId]: _removedResourceLoaded, ...restResourceLoaded } =
           state.instanceResourceLoaded;
         const { [instanceId]: _removedCurrentTaskId, ...restCurrentTaskId } =
@@ -2378,6 +2527,7 @@ export const useAppStore = create<AppState>()(
           ctrlIdToType: nextCtrlIdToType,
           instanceCtrlIds: restInstanceCtrlIds,
           instanceConnectionStatus: restConnectionStatus,
+          localConnectionAttempts: restConnectionAttempts,
           instanceResourceLoaded: restResourceLoaded,
           instanceCurrentTaskId: restCurrentTaskId,
           instanceTaskStatus: restTaskStatus,
@@ -2429,6 +2579,7 @@ export const useAppStore = create<AppState>()(
         };
 
         forwardLogToStdout(log.message);
+        captureRunLog(instanceId, newLog);
 
         pushLogToBackend(instanceId, {
           id: newLog.id,
@@ -2447,7 +2598,6 @@ export const useAppStore = create<AppState>()(
           ...state.instanceLogs,
           [instanceId]: updatedLogs,
         };
-        persistRuntimeLogs(nextLogs, state.maxLogsPerInstance);
         return {
           instanceLogs: nextLogs,
         };
@@ -2460,7 +2610,6 @@ export const useAppStore = create<AppState>()(
           ...state.instanceLogs,
           [instanceId]: [],
         };
-        persistRuntimeLogs(nextLogs, state.maxLogsPerInstance);
         return {
           instanceLogs: nextLogs,
         };
@@ -2569,8 +2718,10 @@ function generateConfig(): MxuConfig {
             t.enabled,
           ),
           optionValues: t.optionValues,
-          expanded: t.expanded,
-          collapsedOptions: t.collapsedOptions,
+          ...taskViewSync.resolve(t.id, {
+            expanded: t.expanded,
+            collapsedOptions: t.collapsedOptions,
+          }),
         })),
       ),
       schedulePolicies: inst.schedulePolicies,

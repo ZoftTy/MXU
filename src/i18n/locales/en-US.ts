@@ -1,5 +1,6 @@
 export default {
   pi: {
+    missingHotkeyKey: 'Hotkey "{{combo}}" has no key for {{placeholder}}.',
     PI_DISPLAY_OPTIONS_INVALID:
       'Configure one screenshot scaling mode with positive integer dimensions.',
     PI_DISPLAY_OPTIONS_UNSUPPORTED:
@@ -344,6 +345,7 @@ export default {
       pending: 'Pending',
       running: 'Running',
       succeeded: 'Completed',
+      cancelled: 'Cancelled',
       failed: 'Failed',
     },
     // Task compatibility
@@ -451,6 +453,28 @@ export default {
 
   // Controller
   controller: {
+    connectionMode: 'Connection mode',
+    harmonyOS: 'HarmonyOS (HDC)',
+    harmonyOSDescription:
+      'Install hdc on the MXU host and add it to PATH. Leave the serial blank only if exactly one device is connected.',
+    harmonyOSSerial: 'HDC device serial (optional)',
+    harmonyOSHdcNotFound: 'MXU could not find hdc on the host’s PATH.',
+    harmonyOSSerialInvalid: 'Enter a valid HDC device serial without spaces.',
+    harmonyOSUnavailable:
+      'The installed MaaFramework package could not create a HarmonyOS controller.',
+    win32ChildSession: 'Windows child desktop (RDP)',
+    localControllerHostAccessRequired:
+      'Start this connection in the MXU desktop app or in a browser at localhost on the MXU host.',
+    win32ChildSessionBusy:
+      'Another Windows child desktop connection is still starting. Finish or dismiss the Windows sign-in prompt before retrying.',
+    win32ChildSessionConnectTimeout:
+      'The Windows child desktop Provider did not respond in time. Try connecting again.',
+    win32ChildSessionDescription:
+      'Controls the whole child desktop instead of a window on the main desktop. Complete or dismiss any sign-in prompt in Windows.',
+    win32ChildSessionUnsupportedPlatform:
+      'Windows child desktops are only available on Windows hosts.',
+    win32ChildSessionStartFailed:
+      'Could not start the Windows child desktop. Check that your Windows edition supports child sessions, that the MaaFramework Provider is installed, and that the session is free.',
     title: 'Controller',
     selectController: 'Select Controller',
     adb: 'Android Device',
@@ -485,6 +509,17 @@ export default {
     connect: 'Connect',
     disconnect: 'Disconnect',
     selectDevice: 'Select a device',
+    frameworkVersionRequired: 'This connection requires MaaFramework {{version}} or later',
+    deferredWindowDescription: 'Start the app with StartApp and select its window with BindTarget.',
+    customControllerNotDeclared: 'This project does not declare the selected custom controller.',
+    customConfigInvalid:
+      'Check the custom controller’s library and config fields in interface.json.',
+    customLibraryInvalid:
+      'The custom controller library must be a readable file inside the installed project.',
+    iosCaptureMethodInvalid:
+      'Use Stream or ScreenshotService for iOS capture, or combine them with | or a comma.',
+    iosToolkitRequired: 'Install MaaToolkit alongside MaaFramework to discover iOS devices.',
+    deferredWindow: 'Bind the window during the task',
     selectWindow: 'Select a window',
     noDevices: 'No devices found',
     noWindows: 'No windows found',
@@ -554,6 +589,27 @@ export default {
     expand: 'Expand panels above',
     collapse: 'Collapse panels above',
     scrollToLogs: 'View logs',
+    // 运行历史记录
+    history: {
+      title: 'History',
+      empty: 'No history yet',
+      loadFailed: 'Failed to load history',
+      back: 'Back',
+      today: 'Today',
+      yesterday: 'Yesterday',
+      stopped: 'Stopped',
+      notRun: 'Not run',
+      prelude: 'Preparation',
+      other: 'Other',
+      logCount: '{{count}} logs',
+      expandAll: 'Expand all',
+      collapseAll: 'Collapse all',
+      durationHours: '{{h}}h {{m}}m',
+      durationMinutes: '{{m}}m {{s}}s',
+      durationSeconds: '{{s}}s',
+      clear: 'Clear history',
+      clearConfirm: 'Clear all history for this instance? This cannot be undone.',
+    },
     // Log messages
     messages: {
       // Connection messages
@@ -571,6 +627,7 @@ export default {
       // Task messages
       taskStarting: 'Task started: {{name}}',
       taskSucceeded: 'Task completed: {{name}}',
+      taskCancelled: 'Task cancelled: {{name}}',
       taskFailed: 'Task failed: {{name}}',
       stopTask: 'Stop Task',
       // Schedule messages
@@ -644,7 +701,7 @@ export default {
     openLogDir: 'Open Log Dir',
     exportLogs: 'Export Logs',
     exportLogsHint:
-      'Pack logs and config into a zip archive, keeping newest debug images until it reaches about 24.5 MB; when "Save debug images" is on, vision images are also included',
+      'Export logs, configuration, debug images, and any MaaTrace sessions in ZIP volumes of about 24.5 MB each.',
     exportingLogs: 'Exporting logs...',
     logsExported: 'Logs exported',
     exportLogsFailed: 'Failed to export logs',
@@ -698,7 +755,7 @@ export default {
   // Welcome dialog
   welcome: {
     dismiss: 'Got it',
-    viewAgain: 'View welcome message',
+    viewAgain: 'View announcements',
   },
 
   // Onboarding
@@ -1043,6 +1100,9 @@ export default {
     tempTitle: 'Looks like you ran it directly from the archive',
     tempDescription:
       'The program is running from a temporary folder. It may disappear when closed. Please extract the archive to a folder first, then run the program from there.',
+    missingInterfaceTitle: 'Run the program from the extracted folder',
+    missingInterfaceDescription:
+      'Extract the entire archive, then double-click the program in the extracted folder. Do not copy the executable on its own. To launch it from your desktop, right-click the executable in that folder and select “Send to” → “Desktop (create shortcut)”.',
     hint: 'Tip: We recommend extracting to a dedicated folder like "D:\\MaaXXX". Avoid Desktop or Downloads for easier management.',
     exit: 'Exit',
   },

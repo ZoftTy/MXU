@@ -9,13 +9,22 @@ import { useFocusStore } from '@/stores/focusStore';
 import { redactLogText } from '@/utils/logSecrets';
 import { useTranslation } from 'react-i18next';
 import { maaService, type MaaCallbackDetails } from '@/services/maaService';
-import { useAppStore, type LogType } from '@/stores/appStore';
+import { useAppStore, type LogEntry } from '@/stores/appStore';
 import { loggers } from '@/utils/logger';
 import i18n, { getInterfaceLangKey } from '@/i18n';
 import { getMxuSpecialTask, MXU_POWER_ENTRY } from '@/types/specialTasks';
-import { flushPendingRuntimeLogs } from '@/utils/runtimeLogPersistence';
+import {
+  flushRunHistory,
+  markRunTaskFinished,
+  markRunTaskStarted,
+} from '@/services/runHistoryService';
 import { isTauri } from '@/utils/paths';
 import { isDesktopWindowControllerType, getLinuxDeviceName } from '@/utils/controller';
+import {
+  getLocalControllerConnection,
+  getLocalControllerLabelKey,
+  getLocalControllerTargetName,
+} from '@/utils/localControllerConnection';
 import * as wsService from '@/services/wsService';
 import {
   resolveI18nText,
@@ -23,7 +32,11 @@ import {
   markdownToHtmlWithLocalImages,
 } from '@/services/contentResolver';
 import { hasRichTextFeatures } from '@/utils/richText';
-import { getCallbackInstanceId } from '@/utils/maaCallbackRouting';
+import {
+  formatResourceLoadErrors,
+  getCallbackInstanceId,
+  getTaskCallbackResult,
+} from '@/utils/maaCallbackRouting';
 import type { FocusTemplate, FocusDisplayChannel } from '@/types/interface';
 
 const log = loggers.app;
@@ -157,6 +170,14 @@ function inferCtrlInfoFromInstance(
 
   const controller = state.projectInterface?.controller?.find((c) => c.name === controllerName);
   if (!controller) return { type: undefined, name: undefined };
+
+  const local = getLocalControllerConnection(controller, savedDevice);
+  if (local) {
+    return {
+      type: 'device',
+      name: getLocalControllerTargetName(local, i18n.t(getLocalControllerLabelKey(local.type))),
+    };
+  }
 
   // 根据控制器类型确定类型和名称
   if (isDesktopWindowControllerType(controller.type)) {
@@ -313,7 +334,7 @@ function handleCallback(
   message: string,
   details: MaaCallbackDetails & Record<string, unknown>,
   t: (key: string, options?: Record<string, unknown>) => string,
-  addLog: (instanceId: string, log: { type: LogType; message: string; html?: string }) => void,
+  addLog: (instanceId: string, log: Omit<LogEntry, 'id' | 'timestamp'>) => void,
 ) {
   // 获取 ID 名称映射函数
   const { getCtrlName, getCtrlType, getResName, getResBatchInfo } = useAppStore.getState();
@@ -377,6 +398,29 @@ function handleCallback(
         }
       });
 
+    return;
+  }
+
+  const taskResult = getTaskCallbackResult(message, details.reason, details.status);
+  if (taskResult) {
+    const isStopRequest = details.entry === 'MaaTaskerPostStop';
+    const name = isStopRequest
+      ? t('logs.messages.stopTask')
+      : getTaskDisplayName(instanceId, details.task_id, details.entry) || details.entry || '';
+    const terminalLog = {
+      succeeded: { type: 'success', key: 'logs.messages.taskSucceeded' },
+      failed: { type: 'error', key: 'logs.messages.taskFailed' },
+      cancelled: { type: 'info', key: 'logs.messages.taskCancelled' },
+    } as const;
+    const { type, key } = terminalLog[taskResult];
+    addLog(instanceId, {
+      type,
+      message: t(key, { name }),
+      taskId: isStopRequest ? undefined : details.task_id,
+    });
+    if (!isStopRequest && details.task_id !== undefined) {
+      markRunTaskFinished(instanceId, details.task_id, taskResult);
+    }
     return;
   }
 
@@ -483,9 +527,13 @@ function handleCallback(
       const inferredName = inferResInfoFromInstance(instanceId);
       const resourceName = registeredName || inferredName;
       const resourceLabel = [resourceName, details.path].filter(Boolean).join(' ') || '';
+      const diagnostics = formatResourceLoadErrors(details.errors);
       addLog(instanceId, {
         type: 'error',
-        message: `${t('logs.messages.resourceFailed', { name: resourceLabel })} ${t('logs.messages.resourceFailedHint')}`,
+        message: [
+          t('logs.messages.resourceFailed', { name: resourceLabel }),
+          ...(diagnostics.length ? diagnostics : [t('logs.messages.resourceFailedHint')]),
+        ].join('\n'),
       });
       break;
     }
@@ -502,54 +550,19 @@ function handleCallback(
       }
       // 使用改进的任务名查找逻辑，避免 entry 覆盖和竞态问题
       const taskName = getTaskDisplayName(instanceId, details.task_id, details.entry);
+      if (details.task_id !== undefined) {
+        markRunTaskStarted(instanceId, details.task_id, taskName);
+      }
       addLog(instanceId, {
         type: 'info',
         message: t('logs.messages.taskStarting', {
           name: taskName || details.entry || '',
         }),
       });
-      // 电源操作（如关机）会直接结束进程，提前写入日志避免丢失
+      // 电源操作（如关机）会直接结束进程，提前写入运行历史避免丢失
       if (details.entry === MXU_POWER_ENTRY) {
-        flushPendingRuntimeLogs();
+        flushRunHistory(instanceId);
       }
-      break;
-    }
-
-    case 'Tasker.Task.Succeeded': {
-      // 特殊处理内部停止任务
-      if (details.entry === 'MaaTaskerPostStop') {
-        addLog(instanceId, {
-          type: 'success',
-          message: t('logs.messages.taskSucceeded', { name: t('logs.messages.stopTask') }),
-        });
-        break;
-      }
-      const taskName = getTaskDisplayName(instanceId, details.task_id, details.entry);
-      addLog(instanceId, {
-        type: 'success',
-        message: t('logs.messages.taskSucceeded', {
-          name: taskName || details.entry || '',
-        }),
-      });
-      break;
-    }
-
-    case 'Tasker.Task.Failed': {
-      // 特殊处理内部停止任务
-      if (details.entry === 'MaaTaskerPostStop') {
-        addLog(instanceId, {
-          type: 'error',
-          message: t('logs.messages.taskFailed', { name: t('logs.messages.stopTask') }),
-        });
-        break;
-      }
-      const taskName = getTaskDisplayName(instanceId, details.task_id, details.entry);
-      addLog(instanceId, {
-        type: 'error',
-        message: t('logs.messages.taskFailed', {
-          name: taskName || details.entry || '',
-        }),
-      });
       break;
     }
 

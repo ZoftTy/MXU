@@ -3,13 +3,14 @@
 //! 基于 axum 提供 HTTP API，供浏览器客户端（本机/局域网/公网）访问。
 //! 与 Tauri invoke IPC 并列，实现同一套后端状态的双通道访问。
 
+use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use axum::{
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
-        State,
+        ConnectInfo, State,
     },
     http::{header, HeaderMap, Method, StatusCode},
     response::IntoResponse,
@@ -239,6 +240,7 @@ pub async fn start_web_server(
         .route("/maa/initialized", get(handle_get_maa_initialized))
         // Maa 设备扫描
         .route("/maa/devices", get(handle_get_adb_devices))
+        .route("/maa/ios-devices", get(handle_get_ios_devices))
         .route("/maa/windows", get(handle_get_win32_windows))
         .route("/maa/wlroots-sockets", get(handle_get_wlroots_sockets))
         .route(
@@ -297,6 +299,11 @@ pub async fn start_web_server(
         .route(
             "/logs/:id",
             axum::routing::post(handle_push_log).delete(handle_clear_instance_logs),
+        )
+        // 运行历史记录（WebUI 只读取和清空，记录由桌面端写入）
+        .route(
+            "/history/:id",
+            get(handle_get_run_history).delete(handle_clear_run_history),
         )
         // 心跳
         .route("/heartbeat", get(handle_heartbeat))
@@ -437,7 +444,12 @@ pub async fn start_web_server(
                     actual_port
                 );
             }
-            if let Err(e) = axum::serve(listener, app).await {
+            if let Err(e) = axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            {
                 log::error!("Web server error: {}", e);
             }
         }
@@ -647,67 +659,26 @@ async fn handle_put_config(
 /// GET /api/maa/state
 /// 返回所有 Maa 实例状态快照（与 maa_get_all_states invoke 命令返回格式相同）
 async fn handle_get_maa_state(State(state): State<WebState>) -> impl IntoResponse {
-    use std::collections::HashMap;
-
-    let instances_result = state.maa_state.instances.lock();
-    let adb_result = state.maa_state.cached_adb_devices.lock();
-    let win32_result = state.maa_state.cached_win32_windows.lock();
-    let wlroots_result = state.maa_state.cached_wlroots_sockets.lock();
-    let gamescope_instances_result = state.maa_state.cached_gamescope_instances.lock();
-
-    match (
-        instances_result,
-        adb_result,
-        win32_result,
-        wlroots_result,
-        gamescope_instances_result,
-    ) {
-        (Ok(mut instances), Ok(adb), Ok(win32), Ok(wlroots), Ok(gamescope_instances)) => {
-            let mut instance_states: HashMap<String, serde_json::Value> = HashMap::new();
-
-            for (id, runtime) in instances.iter_mut() {
-                let is_running = runtime.is_running();
-
-                // 与 state.rs 的 maa_get_all_states 保持一致：清理停止标志
-                if !is_running && runtime.stop_in_progress {
-                    runtime.stop_in_progress = false;
-                    runtime.stop_started_at = None;
-                }
-
-                // 字段名使用 snake_case，与 Tauri invoke 返回格式保持一致，
-                // 前端 maaService.getAllStates 会统一做 camelCase 转换
-                instance_states.insert(
-                    id.clone(),
-                    serde_json::json!({
-                        "connected": runtime.controller.as_ref().is_some_and(|c| c.connected()),
-                        "resource_loaded": runtime.resource.as_ref().is_some_and(|r| r.loaded()),
-                        "tasker_inited": runtime.tasker.as_ref().is_some_and(|t| t.inited()),
-                        "is_running": is_running,
-                        "task_run_state": serde_json::to_value(&runtime.task_run_state).unwrap_or_default(),
-                    }),
-                );
-            }
-
-            Json(serde_json::json!({
-                "instances": instance_states,
-                "cached_adb_devices": serde_json::to_value(&*adb).unwrap_or(serde_json::Value::Array(vec![])),
-                "cached_win32_windows": serde_json::to_value(&*win32).unwrap_or(serde_json::Value::Array(vec![])),
-                "cached_wlroots_sockets": serde_json::to_value(&*wlroots).unwrap_or(serde_json::Value::Array(vec![])),
-                "cached_gamescope_instances": serde_json::to_value(&*gamescope_instances).unwrap_or(serde_json::Value::Array(vec![])),
-            }))
-            .into_response()
+    match crate::commands::state::get_all_states(state.maa_state).await {
+        Ok(snapshot) => Json(snapshot).into_response(),
+        Err(err) => {
+            log::warn!("Failed to get Maa state snapshot: {err}");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": "获取状态锁失败" })),
+            )
+                .into_response()
         }
-        _ => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": "获取状态锁失败" })),
-        )
-            .into_response(),
     }
 }
 
 /// GET /api/maa/initialized
 /// 返回 Maa 库初始化状态及版本号
-async fn handle_get_maa_initialized(State(state): State<WebState>) -> impl IntoResponse {
+async fn handle_get_maa_initialized(
+    State(state): State<WebState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
     let lib_dir_set = match state.maa_state.lib_dir.lock() {
         Ok(lib_dir) => lib_dir.is_some(),
         Err(_) => {
@@ -738,6 +709,7 @@ async fn handle_get_maa_initialized(State(state): State<WebState>) -> impl IntoR
     Json(serde_json::json!({
         "initialized": initialized,
         "version": version,
+        "local_controller_access": local_controller_request_allowed(peer.ip(), &headers, cfg!(debug_assertions)),
     }))
     .into_response()
 }
@@ -754,6 +726,96 @@ async fn handle_get_adb_devices(State(state): State<WebState>) -> impl IntoRespo
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+// The desktop calls these operations through Tauri IPC. Browser access uses the WebUI
+// origin, including when a reverse proxy rewrites Host. Command-line clients omit Origin.
+fn controller_origin_allowed(headers: &HeaderMap, dev: bool) -> bool {
+    use axum::http::{uri::Authority, Uri};
+
+    let site = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok());
+    let Some(origin) = headers.get(header::ORIGIN) else {
+        return !matches!(site, Some("cross-site" | "same-site"));
+    };
+    let Some(uri) = origin.to_str().ok().and_then(|s| s.parse::<Uri>().ok()) else {
+        return false;
+    };
+    let Some(source) = uri.authority() else {
+        return false;
+    };
+    if !matches!(uri.scheme_str(), Some("http" | "https"))
+        || source.as_str().contains('@')
+        || uri.path() != "/"
+        || uri.query().is_some()
+    {
+        return false;
+    }
+    // Fetch Metadata is set by the browser against the public URL, before proxying.
+    if site == Some("same-origin") {
+        return true;
+    }
+    let Some(target) = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<Authority>().ok())
+    else {
+        return false;
+    };
+    if uri.scheme_str() != Some("http") {
+        return false;
+    }
+    if source.as_str().eq_ignore_ascii_case(target.as_str()) && site != Some("cross-site") {
+        return true;
+    }
+    // The debug WebUI probes a backend port on its own host if the Vite proxy is unavailable.
+    dev && source.port_u16() == Some(1420) && source.host().eq_ignore_ascii_case(target.host())
+}
+
+fn local_controller_request_allowed(peer: IpAddr, headers: &HeaderMap, dev: bool) -> bool {
+    use axum::http::{uri::Authority, Uri};
+
+    fn loopback_host(authority: &Authority) -> bool {
+        let host = authority.host();
+        host.eq_ignore_ascii_case("localhost")
+            || host
+                .trim_matches(['[', ']'])
+                .parse::<IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+    }
+
+    // Keep host-local controller startup off the unauthenticated LAN API. Fetch
+    // Metadata may describe a public proxy origin, never the actual TCP peer.
+    peer.is_loopback()
+        && headers
+            .get(header::HOST)
+            .and_then(|value| value.to_str().ok()?.parse::<Authority>().ok())
+            .is_some_and(|host| !host.as_str().contains('@') && loopback_host(&host))
+        && headers.get(header::ORIGIN).is_none_or(|value| {
+            value
+                .to_str()
+                .ok()
+                .and_then(|value| value.parse::<Uri>().ok())
+                .and_then(|uri| uri.authority().cloned())
+                .is_some_and(|origin| loopback_host(&origin))
+        })
+        && controller_origin_allowed(headers, dev)
+}
+
+async fn handle_get_ios_devices(
+    headers: HeaderMap,
+    axum::extract::Query(options): axum::extract::Query<crate::commands::ios::DiscoveryOptions>,
+) -> impl IntoResponse {
+    if !controller_origin_allowed(&headers, cfg!(debug_assertions)) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    match crate::commands::ios::maa_find_ios_devices(options).await {
+        Ok(devices) => Json(devices).into_response(),
+        Err(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": error })),
         )
             .into_response(),
     }
@@ -843,10 +905,32 @@ fn ensure_instance_exists(maa_state: &Arc<MaaState>, instance_id: &str) {
 /// 连接控制器；自动创建不存在的实例
 async fn handle_connect_controller(
     State(state): State<WebState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     axum::extract::Path(instance_id): axum::extract::Path<String>,
     Json(config): Json<ControllerConfig>,
 ) -> impl IntoResponse {
-    ensure_instance_exists(&state.maa_state, &instance_id);
+    if matches!(config, ControllerConfig::Custom { .. })
+        && !controller_origin_allowed(&headers, cfg!(debug_assertions))
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if matches!(
+        config,
+        ControllerConfig::HarmonyOS { .. } | ControllerConfig::Win32ChildSession { .. }
+    ) {
+        if !local_controller_request_allowed(peer.ip(), &headers, cfg!(debug_assertions)) {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({ "error": "LOCAL_CONTROLLER_HOST_ACCESS_REQUIRED" })),
+            )
+                .into_response();
+        }
+        // Clients create the instance before connecting. A delayed connection
+        // request must not recreate a deleted instance and leave a Provider behind.
+    } else {
+        ensure_instance_exists(&state.maa_state, &instance_id);
+    }
 
     let app_handle = state.app_handle.clone();
     let callback_instance_id = instance_id.clone();
@@ -854,7 +938,15 @@ async fn handle_connect_controller(
         emit_callback_event(&app_handle, &callback_instance_id, msg, detail);
     });
 
-    match connect_controller_impl(state.maa_state, instance_id.clone(), config, on_event).await {
+    match connect_controller_impl(
+        state.maa_state,
+        state.app_config,
+        instance_id.clone(),
+        config,
+        on_event,
+    )
+    .await
+    {
         Ok(conn_id) => {
             emit_state_changed(&state.app_handle, &instance_id, "connected");
             Json(serde_json::json!({ "connId": conn_id })).into_response()
@@ -1006,6 +1098,7 @@ async fn handle_start_tasks(
         body.pi_envs,
         body.reset_state.unwrap_or(true),
         body.controller_info,
+        false,
     )
     .await
     {
@@ -1332,6 +1425,26 @@ async fn handle_clear_instance_logs(
     }
 }
 
+/// GET /api/history/:id — 获取指定实例的运行历史
+async fn handle_get_run_history(
+    axum::extract::Path(instance_id): axum::extract::Path<String>,
+) -> impl IntoResponse {
+    match crate::commands::run_history::load(&instance_id) {
+        Ok(records) => Json(records).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
+    }
+}
+
+/// DELETE /api/history/:id — 清空指定实例的运行历史
+async fn handle_clear_run_history(
+    axum::extract::Path(instance_id): axum::extract::Path<String>,
+) -> impl IntoResponse {
+    match crate::commands::run_history::clear(&instance_id) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
+    }
+}
+
 /// GET /api/heartbeat
 /// 轻量心跳端点，供 Web 客户端检测后端是否存活
 async fn handle_heartbeat() -> impl IntoResponse {
@@ -1430,4 +1543,113 @@ async fn handle_acknowledge_focus(
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> impl IntoResponse {
     Json(serde_json::json!({ "acknowledged": crate::commands::focus::acknowledge_focus(id) }))
+}
+
+#[cfg(test)]
+mod controller_origin_tests {
+    use super::{controller_origin_allowed, local_controller_request_allowed};
+    use axum::http::{header, HeaderMap, HeaderValue};
+
+    fn allowed(host: &str, origin: Option<&str>, site: Option<&str>, dev: bool) -> bool {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, HeaderValue::from_str(host).unwrap());
+        if let Some(value) = origin {
+            headers.insert(header::ORIGIN, HeaderValue::from_str(value).unwrap());
+        }
+        if let Some(value) = site {
+            headers.insert("sec-fetch-site", HeaderValue::from_str(value).unwrap());
+        }
+        controller_origin_allowed(&headers, dev)
+    }
+
+    #[test]
+    fn local_controller_startup_requires_loopback_peer_and_same_origin() {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, HeaderValue::from_static("localhost:12701"));
+        headers.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("http://localhost:12701"),
+        );
+        headers.insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
+        let local = "127.0.0.1".parse().unwrap();
+        assert!(local_controller_request_allowed(local, &headers, false));
+        headers.insert("x-forwarded-for", HeaderValue::from_static("127.0.0.1"));
+        assert!(!local_controller_request_allowed(
+            "192.0.2.50".parse().unwrap(),
+            &headers,
+            false
+        ));
+        headers.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("https://public.example"),
+        );
+        assert!(!local_controller_request_allowed(local, &headers, false));
+        headers.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("http://localhost:9999"),
+        );
+        headers.insert("sec-fetch-site", HeaderValue::from_static("same-site"));
+        assert!(!local_controller_request_allowed(local, &headers, false));
+        headers.remove(header::ORIGIN);
+        headers.remove("sec-fetch-site");
+        assert!(local_controller_request_allowed(local, &headers, false));
+        headers.insert(header::HOST, HeaderValue::from_static("public.example"));
+        assert!(!local_controller_request_allowed(local, &headers, false));
+    }
+
+    #[test]
+    fn supports_native_http_clients_same_origin_webui_and_reverse_proxies() {
+        assert!(allowed("localhost:12701", None, None, false));
+        assert!(allowed(
+            "192.0.2.1:12701",
+            Some("http://192.0.2.1:12701"),
+            None,
+            false
+        ));
+        assert!(allowed(
+            "127.0.0.1:12701",
+            Some("https://mxu.example"),
+            Some("same-origin"),
+            false
+        ));
+        assert!(allowed(
+            "[::1]:12701",
+            Some("http://[::1]:1420"),
+            Some("same-site"),
+            true
+        ));
+    }
+
+    #[test]
+    fn rejects_foreign_browsers_and_limits_the_dev_exception_to_the_vite_origin() {
+        let host = "localhost:12701";
+        assert!(!allowed(
+            host,
+            Some("https://other.example"),
+            Some("cross-site"),
+            false
+        ));
+        assert!(!allowed(
+            host,
+            Some("http://other.example:1420"),
+            None,
+            true
+        ));
+        assert!(!allowed(
+            host,
+            Some("http://localhost:1420"),
+            Some("same-site"),
+            false
+        ));
+        assert!(!allowed(host, Some("http://localhost:1421"), None, true));
+        assert!(!allowed(
+            host,
+            Some("https://localhost:12701"),
+            Some("cross-site"),
+            false
+        ));
+        assert!(!allowed(host, Some("null"), None, false));
+        assert!(!allowed(host, None, Some("cross-site"), false));
+        assert!(!allowed(host, None, Some("same-site"), false));
+    }
 }

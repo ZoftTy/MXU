@@ -1,4 +1,7 @@
 pub mod commands;
+pub mod early_log;
+#[cfg(windows)]
+pub mod elevation;
 mod mxu_actions;
 pub mod screenshot_service;
 #[cfg(windows)]
@@ -8,10 +11,14 @@ mod web_server;
 pub mod ws_broadcast;
 
 use commands::{AppConfigState, MaaState};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+use std::time::Instant;
 use tauri::Manager;
 use tauri_plugin_log::{RotationStrategy, Target, TargetKind, TimezoneStrategy};
 use ws_broadcast::WsBroadcast;
+
+/// Tauri 应用构建完成的时刻，用于统计主 WebView 创建耗时
+static BUILD_DONE_AT: OnceLock<Instant> = OnceLock::new();
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -20,6 +27,9 @@ pub fn run() {
 
     // 确保日志目录存在
     let _ = std::fs::create_dir_all(&logs_dir);
+
+    early_log::info("mxu_lib", "[startup] 开始构建 Tauri 应用");
+    let build_start = Instant::now();
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
@@ -74,6 +84,14 @@ pub fn run() {
                 app.handle().exit(1);
                 return Ok(());
             }
+
+            log::info!(
+                "[startup] 主 WebView 已创建，耗时 {}ms，WebView2 运行时版本: {}",
+                BUILD_DONE_AT
+                    .get()
+                    .map_or(0, |at| at.elapsed().as_millis()),
+                tauri::webview_version().unwrap_or_else(|e| format!("获取失败: {e}"))
+            );
 
             // 创建接收重复启动唤起消息的窗口
             #[cfg(windows)]
@@ -180,29 +198,44 @@ pub fn run() {
                 }
             }
 
-            // 启动时异步清理 cache/old 目录（更新残留的旧文件），不阻塞应用启动
-            // 路径与更新时移入旧文件的位置一致（macOS 上数据目录与程序目录不同）
-            if let Ok(old_dir) = commands::update::get_old_dir() {
-                if old_dir.exists() {
-                    std::thread::spawn(move || {
-                        // 与全量更新互斥：更新期间 cache/old 中是回滚备份
-                        let _guard = commands::update::OLD_DIR_LOCK
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner());
+            // 启动时异步清理 cache/old 目录（安装目录旧文件与数据目录的更新包归档），
+            // 不阻塞应用启动
+            let mut old_dirs: Vec<_> = [
+                commands::update::get_old_dir(),
+                commands::update::get_data_old_dir(),
+            ]
+            .into_iter()
+            .flatten()
+            .filter(|dir| dir.exists())
+            .collect();
+            old_dirs.sort();
+            old_dirs.dedup();
+            if !old_dirs.is_empty() {
+                std::thread::spawn(move || {
+                    // 与全量更新互斥：更新期间安装目录 cache/old 中是回滚备份
+                    let _guard = commands::update::OLD_DIR_LOCK
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    for old_dir in old_dirs {
                         let (deleted, failed) = commands::cleanup_dir_contents(&old_dir);
                         if deleted > 0 || failed > 0 {
                             if failed == 0 {
-                                log::info!("Cleaned up cache/old: {} items deleted", deleted);
+                                log::info!(
+                                    "Cleaned up {}: {} items deleted",
+                                    old_dir.display(),
+                                    deleted
+                                );
                             } else {
                                 log::warn!(
-                                    "Cleaned up cache/old: {} deleted, {} failed",
+                                    "Cleaned up {}: {} deleted, {} failed",
+                                    old_dir.display(),
                                     deleted,
                                     failed
                                 );
                             }
                         }
-                    });
-                }
+                    }
+                });
             }
 
             // 启动时自动加载 MaaFramework DLL
@@ -264,6 +297,7 @@ pub fn run() {
             commands::maa_core::maa_get_version,
             commands::maa_core::maa_check_version,
             commands::maa_core::maa_find_adb_devices,
+            commands::ios::maa_find_ios_devices,
             commands::maa_core::maa_find_win32_windows,
             commands::maa_core::maa_find_wlroots_sockets,
             commands::maa_core::maa_find_gamescope_instances,
@@ -310,6 +344,10 @@ pub fn run() {
             commands::state::push_log,
             commands::state::get_all_logs,
             commands::state::clear_instance_logs,
+            // 运行历史记录
+            commands::run_history::get_run_history,
+            commands::run_history::save_run_history,
+            commands::run_history::clear_run_history,
             // 更新安装命令
             commands::update::extract_zip,
             commands::update::validate_update_target,
@@ -318,7 +356,7 @@ pub fn run() {
             commands::update::apply_full_update,
             commands::update::cleanup_extract_dir,
             commands::update::fallback_update,
-            commands::update::move_file_to_old,
+            commands::update::move_update_package_to_old,
             commands::update::cleanup_update_artifacts,
             commands::update::current_exe_exists,
             // 下载命令
@@ -332,6 +370,7 @@ pub fn run() {
             commands::system::is_autostart,
             commands::system::get_start_instance,
             commands::system::has_quit_after_run_flag,
+            commands::system::should_skip_startup_tasks,
             commands::system::restart_as_admin,
             commands::system::maa_set_save_draw,
             commands::system::open_file,
@@ -407,6 +446,12 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
 
+    let _ = BUILD_DONE_AT.set(Instant::now());
+    log::info!(
+        "[startup] Tauri 应用构建完成，耗时 {}ms，开始创建主 WebView",
+        build_start.elapsed().as_millis()
+    );
+
     #[cfg(windows)]
     let requested_exit_code = std::rc::Rc::new(std::cell::Cell::new(None));
     #[cfg(windows)]
@@ -423,6 +468,10 @@ pub fn run() {
         if matches!(event, tauri::RunEvent::Exit) {
             log::info!("[exit] Event loop exiting, running final cleanup");
             commands::focus::cancel_all();
+            #[cfg(windows)]
+            if let Some(state) = _app_handle.try_state::<Arc<MaaState>>() {
+                commands::maa_core::close_win32_child_sessions(&state);
+            }
             #[cfg(target_os = "macos")]
             commands::notification::shutdown_macos_notifications();
             commands::telemetry::on_app_exit();

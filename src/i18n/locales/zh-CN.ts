@@ -1,5 +1,6 @@
 export default {
   pi: {
+    missingHotkeyKey: '快捷键“{{combo}}”缺少 {{placeholder}} 引用的按键。',
     PI_DISPLAY_OPTIONS_INVALID: '请只配置一种截图缩放模式，并使用正整数尺寸。',
     PI_DISPLAY_OPTIONS_UNSUPPORTED: '当前 MaaFramework 不支持此截图模式，请更新资源包。',
   },
@@ -323,6 +324,7 @@ export default {
       pending: '等待中',
       running: '执行中',
       succeeded: '已完成',
+      cancelled: '已取消',
       failed: '执行失败',
     },
     // 任务兼容性
@@ -428,6 +430,25 @@ export default {
 
   // 控制器
   controller: {
+    connectionMode: '连接方式',
+    harmonyOS: 'HarmonyOS（HDC）',
+    harmonyOSDescription:
+      '请在运行 MXU 的主机上安装 hdc 并将其加入 PATH。只有一台设备连接时可留空序列号。',
+    harmonyOSSerial: 'HDC 设备序列号（选填）',
+    harmonyOSHdcNotFound: '在 MXU 主机的 PATH 中找不到 hdc。',
+    harmonyOSSerialInvalid: '请输入有效的 HDC 设备序列号，序列号不能含空格。',
+    harmonyOSUnavailable: '已安装的 MaaFramework 无法创建 HarmonyOS 控制器。',
+    win32ChildSession: 'Windows 子桌面（RDP）',
+    localControllerHostAccessRequired:
+      '请在运行 MXU 的主机上使用桌面应用，或通过 localhost 打开的 Web UI 发起连接。',
+    win32ChildSessionBusy:
+      '另一个 Windows 子桌面连接正在启动。请先完成或关闭 Windows 登录窗口，再重试。',
+    win32ChildSessionConnectTimeout: 'Windows 子桌面的 Provider 响应超时。请重新连接。',
+    win32ChildSessionDescription:
+      '控制整个子桌面，不使用主桌面的窗口。如果 Windows 弹出登录窗口，请在系统窗口中完成或取消登录。',
+    win32ChildSessionUnsupportedPlatform: '仅 Windows 主机支持 Windows 子桌面。',
+    win32ChildSessionStartFailed:
+      '无法启动 Windows 子桌面。请确认当前 Windows 版本支持子会话、已安装 MaaFramework Provider 且子会话未被占用。',
     title: '控制器',
     selectController: '选择控制器',
     adb: 'Android 设备',
@@ -458,6 +479,14 @@ export default {
     connect: '连接',
     disconnect: '断开连接',
     selectDevice: '请选择设备',
+    frameworkVersionRequired: '此连接需要 MaaFramework {{version}} 或更高版本',
+    deferredWindowDescription: '用 StartApp 启动程序，再用 BindTarget 选择窗口。',
+    customControllerNotDeclared: '当前项目未声明所选的自定义控制器。',
+    customConfigInvalid: '请检查 interface.json 中自定义控制器的 library 和 config 字段。',
+    customLibraryInvalid: '自定义控制器动态库必须是项目目录中可读取的文件。',
+    iosCaptureMethodInvalid: 'iOS 截图方式支持 Stream 和 ScreenshotService，可用 | 或逗号组合。',
+    iosToolkitRequired: '请在 MaaFramework 运行库目录安装 MaaToolkit，以发现 iOS 设备。',
+    deferredWindow: '任务运行时再绑定窗口',
     selectWindow: '请选择窗口',
     noDevices: '未找到设备',
     noWindows: '未找到窗口',
@@ -526,6 +555,27 @@ export default {
     expand: '展开上方面板',
     collapse: '折叠上方面板',
     scrollToLogs: '查看日志',
+    // 运行历史记录
+    history: {
+      title: '历史记录',
+      empty: '暂无历史记录',
+      loadFailed: '读取历史记录失败',
+      back: '返回',
+      today: '今天',
+      yesterday: '昨天',
+      stopped: '已停止',
+      notRun: '未执行',
+      prelude: '准备',
+      other: '其他',
+      logCount: '{{count}} 条',
+      expandAll: '全部展开',
+      collapseAll: '全部折叠',
+      durationHours: '{{h}}小时{{m}}分',
+      durationMinutes: '{{m}}分{{s}}秒',
+      durationSeconds: '{{s}}秒',
+      clear: '清空历史记录',
+      clearConfirm: '确定清空当前实例的全部历史记录吗？此操作无法撤销。',
+    },
     // 日志消息
     messages: {
       // 连接消息
@@ -542,6 +592,7 @@ export default {
       // 任务消息
       taskStarting: '任务开始: {{name}}',
       taskSucceeded: '任务完成: {{name}}',
+      taskCancelled: '任务已取消: {{name}}',
       taskFailed: '任务失败: {{name}}',
       stopTask: '停止任务',
       // 定时任务消息
@@ -613,8 +664,7 @@ export default {
     openConfigDir: '打开配置目录',
     openLogDir: '打开日志目录',
     exportLogs: '导出日志',
-    exportLogsHint:
-      '打包日志和 config，并按压缩包 24.5 MB 上限自动保留最近调试图片；开启「保存调试图像」时同时打包 vision 图片',
+    exportLogsHint: '将日志、配置、调试图片和已有的 MaaTrace 会话一起导出，按约 24.5 MB 分卷打包。',
     exportingLogs: '正在导出日志...',
     logsExported: '日志已导出',
     exportLogsFailed: '导出日志失败',
@@ -657,7 +707,7 @@ export default {
   // 欢迎弹窗
   welcome: {
     dismiss: '我知道了',
-    viewAgain: '查看欢迎信息',
+    viewAgain: '查看公告信息',
   },
 
   // 新用户引导
@@ -1006,6 +1056,9 @@ export default {
     tempTitle: '你好像直接双击压缩包里的程序了',
     tempDescription:
       '程序现在在临时目录里跑着呢，一关掉可能就没了。先把压缩包解压到一个文件夹里，再打开里面的程序吧。',
+    missingInterfaceTitle: '请从解压后的文件夹启动',
+    missingInterfaceDescription:
+      '请将压缩包完整解压，然后在解压后的文件夹中双击程序。不要单独复制程序文件。如果想从桌面启动，请右键点击解压文件夹里的程序，选择「发送到」→「桌面快捷方式」。',
     hint: '小提示：建议解压到一个专门的文件夹，比如「D:\\MaaXXX」，别放桌面或者下载文件夹，那样更方便管理。',
     exit: '退出程序',
   },

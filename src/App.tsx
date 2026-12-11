@@ -81,12 +81,8 @@ import i18n, { getInterfaceLangKey } from '@/i18n';
 import { applyTheme, resolveThemeMode, registerCustomAccent, clearCustomAccents } from '@/themes';
 import { Toaster, toast } from 'sonner';
 import { loadWebUIAppearance, loadWebUILayout } from '@/services/appearanceStorage';
-import {
-  clearPersistedRuntimeLogs,
-  loadPersistedRuntimeLogs,
-  mergeRuntimeLogs,
-  persistRuntimeLogs,
-} from '@/utils/runtimeLogPersistence';
+import { mergeRuntimeLogs, removeLegacyPersistedRuntimeLogs } from '@/utils/runtimeLogMerge';
+import { initRunHistoryRecorder, markRunStopRequested } from '@/services/runHistoryService';
 import { getCurrentLogFileName } from '@/utils/logger';
 import {
   isTauri,
@@ -127,6 +123,17 @@ function dispatchAutoStartTasks(onSettled?: (started: boolean) => void) {
         },
       },
     }),
+  );
+}
+
+/**
+ * 是否有实例正在运行或处于启动流程中（pretask、连接、加载资源期间 isRunning 尚未置位）。
+ * 自动安装更新会替换程序文件，两种状态下都不能进行。
+ */
+function isAnyInstanceBusy(state: ReturnType<typeof useAppStore.getState>): boolean {
+  return (
+    state.instances.some((i) => i.isRunning) ||
+    Object.values(state.instanceStarting).some((count) => count > 0)
   );
 }
 
@@ -202,6 +209,11 @@ function AppContent() {
 
   useEffect(() => {
     void startGlobalCallbackListener().catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    initRunHistoryRecorder(useAppStore);
+    removeLegacyPersistedRuntimeLogs();
   }, []);
 
   const {
@@ -459,7 +471,7 @@ function AppContent() {
     if (state.installStatus !== 'idle') return;
     if (state.autoInstallPending) return;
     if (autoTaskLaunchPendingRef.current) return;
-    if (state.instances.some((i) => i.isRunning)) return;
+    if (isAnyInstanceBusy(state)) return;
     // 本次运行中安装失败过则不再自动重试，避免反复失败；手动安装和下次启动不受影响
     if (hasInstallFailedInSession()) {
       log.info('自动安装更新：本次运行中已安装失败过，跳过自动安装');
@@ -474,8 +486,9 @@ function AppContent() {
   // 监听任务结束 或 下载完成 后自动安装更新
   useEffect(() => {
     return useAppStore.subscribe((state, prev) => {
-      const wasRunning = prev.instances.some((i) => i.isRunning);
-      const nowRunning = state.instances.some((i) => i.isRunning);
+      // 启动失败时不会经过 isRunning=true，需要把“启动中”一并算作忙碌，结束后补一次检查
+      const wasRunning = isAnyInstanceBusy(prev);
+      const nowRunning = isAnyInstanceBusy(state);
       const downloadJustCompleted =
         prev.downloadStatus !== 'completed' && state.downloadStatus === 'completed';
       if ((wasRunning && !nowRunning) || downloadJustCompleted) {
@@ -909,21 +922,17 @@ function AppContent() {
               // ignore cleanup errors
             }
           }
-          clearPersistedRuntimeLogs();
           log.info('Restored runtime logs: skipped (auto-clear on launch enabled)');
         } else {
-          const restoredPersistentLogs = loadPersistedRuntimeLogs(store.maxLogsPerInstance);
           const mergedLogs = mergeRuntimeLogs(
             store.maxLogsPerInstance,
             store.instanceLogs,
             restoredBackendLogs,
-            restoredPersistentLogs,
           );
           if (Object.keys(mergedLogs).length > 0) {
             useAppStore.setState({
               instanceLogs: mergedLogs,
             });
-            persistRuntimeLogs(mergedLogs, store.maxLogsPerInstance);
             log.info('Restored runtime logs', Object.keys(mergedLogs).length, 'instances');
           }
         }
@@ -1033,7 +1042,9 @@ function AppContent() {
           // 命令行指定的实例优先，否则使用配置中的自动执行实例
           const targetInstanceId = cliInstanceId || autoStartInstanceId;
           // 开机自启动 或 手动启动且勾选了"手动启动时也自动执行"
-          const shouldAutoRun = isAutoStart || autoRunOnLaunch;
+          const shouldAutoRun =
+            isAutoStart ||
+            (autoRunOnLaunch && !(await invoke<boolean>('should_skip_startup_tasks')));
           if (shouldAutoRun && targetInstanceId) {
             const targetInstance = useAppStore
               .getState()
@@ -1182,10 +1193,11 @@ function AppContent() {
         }
       }
 
-      // 自动检查更新并下载（调试版本跳过，MXU 开发模式跳过）
+      // 自动检查更新并下载（调试版本跳过，MXU 开发模式跳过，WebUI 不支持检查更新）
       if (
         (result.interface.mirrorchyan_rid || result.interface.github) &&
-        result.interface.version
+        result.interface.version &&
+        isTauri()
       ) {
         if (import.meta.env.DEV) {
           log.info('MXU 开发模式，跳过自动更新检查');
@@ -1492,6 +1504,7 @@ function AppContent() {
 
     const handleStateChanged = (instanceId: string, kind: string) => {
       if (isTaskKind(kind)) pendingTaskKind = true;
+      if (kind === 'task-stopped') markRunStopRequested(instanceId);
       if (kind === 'tasks-completed') {
         useAppStore.getState().clearAllTaskRunOnce(instanceId);
         useAppStore.getState().clearScheduleExecution(instanceId);

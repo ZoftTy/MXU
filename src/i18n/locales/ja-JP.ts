@@ -1,5 +1,7 @@
 export default {
   pi: {
+    missingHotkeyKey:
+      'ショートカット「{{combo}}」には {{placeholder}} に対応するキーがありません。',
     PI_DISPLAY_OPTIONS_INVALID: '拡大縮小方式は一つだけ指定し、サイズは正の整数にしてください。',
     PI_DISPLAY_OPTIONS_UNSUPPORTED:
       'この MaaFramework は選択したキャプチャ方式に対応していません。リソースパッケージを更新してください。',
@@ -334,6 +336,7 @@ export default {
       pending: '待機中',
       running: '実行中',
       succeeded: '完了',
+      cancelled: 'キャンセル済み',
       failed: '失敗',
     },
     // タスクの互換性
@@ -441,6 +444,28 @@ export default {
 
   // コントローラー
   controller: {
+    connectionMode: '接続方式',
+    harmonyOS: 'HarmonyOS（HDC）',
+    harmonyOSDescription:
+      'MXU を実行するホストに hdc をインストールして PATH に追加してください。接続済みの端末が 1 台だけの場合はシリアル番号を省略できます。',
+    harmonyOSSerial: 'HDC 端末のシリアル番号（任意）',
+    harmonyOSHdcNotFound: 'MXU ホストの PATH に hdc が見つかりません。',
+    harmonyOSSerialInvalid: '空白のない有効な HDC 端末のシリアル番号を入力してください。',
+    harmonyOSUnavailable:
+      'インストール済みの MaaFramework で HarmonyOS コントローラーを作成できませんでした。',
+    win32ChildSession: 'Windows 子デスクトップ（RDP）',
+    localControllerHostAccessRequired:
+      'この接続は、MXU のデスクトップアプリか、MXU ホスト上で localhost を開いたブラウザーから開始してください。',
+    win32ChildSessionBusy:
+      '別の Windows 子デスクトップ接続が開始中です。Windows のサインイン画面で手続きを完了するか画面を閉じてからやり直してください。',
+    win32ChildSessionConnectTimeout:
+      'Windows 子デスクトップの Provider から応答がありませんでした。もう一度接続してください。',
+    win32ChildSessionDescription:
+      'メインデスクトップのウィンドウではなく、子デスクトップ全体を操作します。Windows のサインイン画面が表示されたら、その画面でサインインするか取り消してください。',
+    win32ChildSessionUnsupportedPlatform:
+      'Windows 子デスクトップは Windows ホストでのみ利用できます。',
+    win32ChildSessionStartFailed:
+      'Windows 子デスクトップを起動できませんでした。Windows エディションの対応状況、MaaFramework Provider のインストール、子セッションが使用中でないことを確認してください。',
     title: 'コントローラー',
     selectController: 'コントローラーを選択',
     adb: 'Android デバイス',
@@ -476,6 +501,19 @@ export default {
     connect: '接続',
     disconnect: '切断',
     selectDevice: 'デバイスを選択してください',
+    frameworkVersionRequired: 'この接続には MaaFramework {{version}} 以降が必要です',
+    deferredWindowDescription: 'StartApp でアプリを起動し、BindTarget でウィンドウを選択します。',
+    customControllerNotDeclared:
+      '選択したカスタムコントローラーはプロジェクトに定義されていません。',
+    customConfigInvalid:
+      'interface.json のカスタムコントローラーの library と config を確認してください。',
+    customLibraryInvalid:
+      'カスタムコントローラーには、プロジェクト内の読み取り可能なライブラリファイルを指定してください。',
+    iosCaptureMethodInvalid:
+      'iOS の画面取得には Stream または ScreenshotService を指定します。| またはコンマで組み合わせられます。',
+    iosToolkitRequired:
+      'iOS デバイスを検索するには、MaaFramework と同じ場所に MaaToolkit をインストールしてください。',
+    deferredWindow: 'ウィンドウを後でバインド',
     selectWindow: 'ウィンドウを選択してください',
     noDevices: 'デバイスが見つかりません',
     noWindows: 'ウィンドウが見つかりません',
@@ -547,6 +585,27 @@ export default {
     expand: '上部パネルを展開',
     collapse: '上部パネルを折りたたむ',
     scrollToLogs: 'ログを表示',
+    // 运行历史记录
+    history: {
+      title: '履歴',
+      empty: '履歴はありません',
+      loadFailed: '履歴の読み込みに失敗しました',
+      back: '戻る',
+      today: '今日',
+      yesterday: '昨日',
+      stopped: '停止済み',
+      notRun: '未実行',
+      prelude: '準備',
+      other: 'その他',
+      logCount: '{{count}} 件',
+      expandAll: 'すべて展開',
+      collapseAll: 'すべて折りたたむ',
+      durationHours: '{{h}}時間{{m}}分',
+      durationMinutes: '{{m}}分{{s}}秒',
+      durationSeconds: '{{s}}秒',
+      clear: '履歴を消去',
+      clearConfirm: 'このインスタンスの履歴をすべて消去しますか？この操作は元に戻せません。',
+    },
     // ログメッセージ
     messages: {
       // 接続メッセージ
@@ -564,6 +623,7 @@ export default {
       // タスクメッセージ
       taskStarting: 'タスクを開始: {{name}}',
       taskSucceeded: 'タスクが完了しました: {{name}}',
+      taskCancelled: 'タスクをキャンセルしました: {{name}}',
       taskFailed: 'タスクが失敗しました: {{name}}',
       stopTask: 'タスクを停止',
       // スケジュールメッセージ
@@ -637,7 +697,7 @@ export default {
     openLogDir: 'ログフォルダを開く',
     exportLogs: 'ログをエクスポート',
     exportLogsHint:
-      'ログと config を zip にまとめ、約 24.5 MB まで最新のデバッグ画像を自動で保持; 「デバッグ画像を保存」有効時は vision 画像も含める',
+      'ログ、設定、デバッグ画像、記録済みの MaaTrace セッションを約 24.5 MB ごとの ZIP ファイルに分けてエクスポートします。',
     exportingLogs: 'ログをエクスポート中...',
     logsExported: 'ログをエクスポートしました',
     exportLogsFailed: 'ログのエクスポートに失敗しました',
@@ -691,7 +751,7 @@ export default {
   // ウェルカムダイアログ
   welcome: {
     dismiss: '了解しました',
-    viewAgain: 'ウェルカムメッセージを表示',
+    viewAgain: 'お知らせを表示',
   },
 
   // 新規ユーザーガイド
@@ -1040,6 +1100,9 @@ export default {
     tempTitle: 'アーカイブから直接実行したようです',
     tempDescription:
       'プログラムは一時フォルダから実行されています。閉じると消える可能性があります。まずアーカイブをフォルダに解凍してから、そこからプログラムを実行してください。',
+    missingInterfaceTitle: '展開したフォルダーから起動してください',
+    missingInterfaceDescription:
+      'アーカイブをすべて展開し、そのフォルダー内のプログラムをダブルクリックしてください。実行ファイルだけをコピーしないでください。デスクトップから起動したい場合は、展開したフォルダー内のプログラムを右クリックし、「送る」→「デスクトップ（ショートカットを作成）」を選んでください。',
     hint: 'ヒント：「D:\\MaaXXX」のような専用フォルダに解凍することをお勧めします。管理しやすくするため、デスクトップやダウンロードフォルダは避けてください。',
     exit: '終了',
   },

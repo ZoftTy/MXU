@@ -2,6 +2,7 @@
 //!
 //! 提供路径处理和其他通用工具函数
 
+use super::run_completion::TaskOutcome;
 use super::types::{MaaCallbackEvent, MaaState, StateChangedEvent};
 use crate::ws_broadcast::{WsBroadcast, WsEvent};
 use std::path::PathBuf;
@@ -63,8 +64,9 @@ pub fn emit_state_changed(app: &AppHandle, instance_id: &str, kind: &str) {
 /// 处理 MaaFramework 任务回调，在 Rust 侧更新 TaskRunState（单一真相来源）
 ///
 /// 应在 tasker sink 中调用，在 `emit_callback_event` 之前处理任务状态变更。
-/// 负责跟踪 Tasker.Task.Starting / Succeeded / Failed，并在所有任务完成后
+/// 负责跟踪 Tasker.Task.Starting / Succeeded / Failed / Cancelled，并在所有任务完成后
 /// 更新 `overall_status` 并发射 `tasks-completed` 事件。
+/// 旧版 StopTask 回调需要修正时，返回供前端转发的详情。
 pub fn handle_task_callback(
     maa_state: &Arc<MaaState>,
     app: &AppHandle,
@@ -72,44 +74,50 @@ pub fn handle_task_callback(
     lifetime: &super::callback_lifecycle::CallbackGuard,
     message: &str,
     details: &str,
-) {
-    let is_started = message == "Tasker.Task.Starting";
-    let is_succeeded = message == "Tasker.Task.Succeeded";
-    let is_failed = message == "Tasker.Task.Failed";
-
-    if !is_started && !is_succeeded && !is_failed {
-        return;
+) -> Option<String> {
+    if !message.starts_with("Tasker.Task.") {
+        return None;
     }
 
-    // 解析 task_id 与 entry
-    let detail_json = serde_json::from_str::<serde_json::Value>(details).ok();
-    let task_id: i64 = match detail_json
-        .as_ref()
-        .and_then(|v| v.get("task_id").and_then(|id| id.as_i64()))
-    {
-        Some(id) => id,
-        None => return,
+    let Ok(mut detail) = serde_json::from_str::<serde_json::Value>(details) else {
+        return None;
     };
-    let entry = detail_json
-        .as_ref()
-        .and_then(|v| v.get("entry").and_then(|e| e.as_str()));
+    let Some(task_id) = detail["task_id"].as_i64() else {
+        return None;
+    };
+    let entry = detail["entry"].as_str();
+    let reason = detail["reason"].as_str();
+    let outcome;
+    let mut forwarded_details = None;
     let mut completion = None;
     {
         let mut instances = match maa_state.instances.lock() {
             Ok(g) => g,
-            Err(_) => return,
+            Err(_) => return None,
         };
         let instance = match instances.get_mut(instance_id) {
             Some(i) => i,
-            None => return,
+            None => return None,
         };
         if !instance.callback_lifetime.is_current(lifetime) {
-            return;
+            return None;
+        }
+        let state = &instance.task_run_state;
+        outcome = TaskOutcome::from_callback(message, detail["status"].as_i64(), reason, || {
+            state.pending_task_ids.get(state.current_task_index) == Some(&task_id)
+                && !instance.stop_in_progress
+                && instance
+                    .tasker
+                    .as_ref()
+                    .is_some_and(|t| t.running() && !t.stopping())
+        });
+        if outcome.is_none() && message != "Tasker.Task.Starting" {
+            return None;
         }
         // Old/duplicate events from a removed queue must not mutate a new run.
         if !instance.task_run_state.pending_task_ids.contains(&task_id) {
             // The synthetic stop task was posted by the framework, not by MXU.
-            if !is_started
+            if outcome.is_some()
                 && entry == Some("MaaTaskerPostStop")
                 && instance.queue_result().is_none()
             {
@@ -119,27 +127,25 @@ pub fn handle_task_callback(
                     schedule_run_completion(maa_state, app, instance_id, tasker, completion);
                 }
             }
-            return;
+            return None;
         }
-        if !is_started {
-            instance.task_results.insert(task_id, is_succeeded);
+        if detail["status"].is_null()
+            && outcome == Some(TaskOutcome::Succeeded)
+            && reason == Some("cancelled")
+        {
+            detail["reason"] = "completed".into();
+            forwarded_details = Some(detail.to_string());
         }
-
+        if instance.task_results.contains_key(&task_id) {
+            return forwarded_details; // One terminal outcome per submitted task.
+        }
         let state = &mut instance.task_run_state;
-
-        if is_started {
-            // 任务开始：定位该任务在队列中的索引，更新当前索引和状态
-            if let Some(idx) = state.pending_task_ids.iter().position(|&id| id == task_id) {
-                state.current_task_index = idx;
-            }
+        if let Some(outcome) = outcome {
+            instance.task_results.insert(task_id, outcome);
             if let Some(selected_id) = state.mappings.get(&task_id).cloned() {
-                state.statuses.insert(selected_id, "running".to_string());
-            }
-        } else {
-            // 任务成功或失败
-            let status_str = if is_succeeded { "succeeded" } else { "failed" };
-            if let Some(selected_id) = state.mappings.get(&task_id).cloned() {
-                state.statuses.insert(selected_id, status_str.to_string());
+                state
+                    .statuses
+                    .insert(selected_id, outcome.as_str().to_string());
             }
 
             // selected_task_id is optional in both HTTP APIs. Framework task IDs,
@@ -153,20 +159,28 @@ pub fn handle_task_callback(
                 // This normal terminal event then owns cleanup of the discarded queue.
                 completion = instance.begin_framework_stop();
             }
+        } else {
+            if let Some(idx) = state.pending_task_ids.iter().position(|&id| id == task_id) {
+                state.current_task_index = idx;
+            }
+            if let Some(selected_id) = state.mappings.get(&task_id).cloned() {
+                state.statuses.insert(selected_id, "running".to_string());
+            }
         }
     }; // 锁在此处释放
 
     // 遥测埋点（锁外调用，仅操作 telemetry 内部的 RUNS 锁）
-    if is_started {
-        super::telemetry::on_task_start(instance_id, task_id);
+    if let Some(outcome) = outcome {
+        super::telemetry::on_task_finished(instance_id, task_id, outcome);
     } else {
-        super::telemetry::on_task_finished(instance_id, task_id, is_succeeded);
+        super::telemetry::on_task_start(instance_id, task_id);
     }
     // 通知前端刷新状态
     emit_state_changed(app, instance_id, "task-progress");
     if let Some((tasker, completion)) = completion {
         schedule_run_completion(maa_state, app, instance_id, tasker, completion);
     }
+    forwarded_details
 }
 
 /// Reconcile an abandoned native queue before a new run can reset its state.
@@ -298,7 +312,11 @@ pub(super) fn schedule_run_completion(
                             (
                                 std::mem::take(&mut instance.agent_clients),
                                 std::mem::take(&mut instance.agent_children),
-                                instance.stop_in_progress,
+                                instance.stop_in_progress
+                                    || instance
+                                        .task_results
+                                        .values()
+                                        .any(|outcome| *outcome == TaskOutcome::Cancelled),
                                 instance.queue_result() == Some(true),
                             )
                         })
@@ -344,7 +362,8 @@ pub fn emit_config_changed(app: &AppHandle, client_id: &str, revision: &str) {
 
 /// 获取应用数据目录
 /// - macOS: ~/Library/Application Support/MXU/
-/// - Windows/Linux: exe 所在目录（保持便携式部署）
+/// - Linux（`xdg-data-dir` feature）: $XDG_DATA_HOME/{项目名}，默认 ~/.local/share/{项目名}
+/// - 其他: exe 所在目录（保持便携式部署）
 pub fn get_app_data_dir() -> Result<PathBuf, String> {
     #[cfg(target_os = "macos")]
     {
@@ -356,11 +375,81 @@ pub fn get_app_data_dir() -> Result<PathBuf, String> {
         Ok(path)
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(all(target_os = "linux", feature = "xdg-data-dir"))]
     {
-        // Windows/Linux 保持便携式，使用 exe 所在目录
+        let interface_path = get_exe_directory()?.join("interface.json");
+        let content = match std::fs::read_to_string(&interface_path) {
+            Ok(content) => Some(content),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(format!("读取 interface.json 失败: {}", e)),
+        };
+        let xdg_data_home = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        linux_data_dir(
+            content.as_deref(),
+            xdg_data_home.as_deref(),
+            home.as_deref(),
+        )
+    }
+
+    #[cfg(not(any(
+        target_os = "macos",
+        all(target_os = "linux", feature = "xdg-data-dir")
+    )))]
+    {
         get_exe_directory()
     }
+}
+
+/// 解析 `PI_USER_DATA_DIR` 的取值：应用数据目录转成绝对路径。
+/// Agent 与 pretask 共用，确保两者看到的是同一个目录。
+pub fn resolve_user_data_dir() -> Result<PathBuf, String> {
+    let data_dir = get_app_data_dir()?;
+    if data_dir.is_absolute() {
+        Ok(data_dir)
+    } else {
+        std::env::current_dir()
+            .map_err(|e| e.to_string())
+            .map(|cwd| cwd.join(data_dir))
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "xdg-data-dir"))]
+fn linux_data_dir(
+    interface_content: Option<&str>,
+    xdg_data_home: Option<&std::path::Path>,
+    home: Option<&std::path::Path>,
+) -> Result<PathBuf, String> {
+    use std::path::{Component, Path};
+
+    let interface = interface_content
+        .map(super::app_config::parse_jsonc)
+        .transpose()
+        .map_err(|e| format!("解析 interface.json 失败: {}", e))?;
+    let project_name = interface
+        .as_ref()
+        .and_then(|value| value.get("name"))
+        .and_then(|value| value.as_str())
+        .unwrap_or("MXU");
+    // 项目名必须是单个目录名，避免绝对路径或 .. 逃逸数据目录。
+    let mut components = Path::new(project_name).components();
+    if project_name.is_empty()
+        || project_name.contains('/')
+        || !matches!(components.next(), Some(Component::Normal(_)))
+        || components.next().is_some()
+    {
+        return Err("interface.json 的项目名不是有效的目录名".to_string());
+    }
+
+    let base = match xdg_data_home.filter(|path| path.is_absolute()) {
+        Some(path) => path.to_path_buf(),
+        None => home
+            .filter(|path| path.is_absolute())
+            .ok_or_else(|| "无法获取有效的 HOME 环境变量".to_string())?
+            .join(".local")
+            .join("share"),
+    };
+    Ok(base.join(project_name))
 }
 
 /// 规范化路径：移除冗余的 `.`、处理 `..`、统一分隔符
@@ -604,4 +693,69 @@ pub fn build_launch_command(
     }
 
     cmd
+}
+
+#[cfg(all(test, target_os = "linux", feature = "xdg-data-dir"))]
+mod linux_data_dir_tests {
+    use super::linux_data_dir;
+    use std::path::{Path, PathBuf};
+
+    const INTERFACE: &str = r#"{"name": "MaaEnd"}"#;
+
+    #[test]
+    fn linux_data_dir_uses_xdg_home() {
+        assert_eq!(
+            linux_data_dir(Some(INTERFACE), Some(Path::new("/data")), None).unwrap(),
+            PathBuf::from("/data/MaaEnd")
+        );
+    }
+
+    #[test]
+    fn linux_data_dir_defaults_to_local_share() {
+        for xdg in [None, Some(Path::new("")), Some(Path::new("relative"))] {
+            assert_eq!(
+                linux_data_dir(Some(INTERFACE), xdg, Some(Path::new("/home/user"))).unwrap(),
+                PathBuf::from("/home/user/.local/share/MaaEnd")
+            );
+        }
+    }
+
+    #[test]
+    fn linux_data_dir_supports_jsonc() {
+        assert_eq!(
+            linux_data_dir(
+                Some("{ // project\n\"name\": \"MaaEnd\" }"),
+                Some(Path::new("/data")),
+                None,
+            )
+            .unwrap(),
+            PathBuf::from("/data/MaaEnd")
+        );
+    }
+
+    #[test]
+    fn linux_data_dir_defaults_to_mxu_without_project_name() {
+        for content in [None, Some("{}")] {
+            assert_eq!(
+                linux_data_dir(content, Some(Path::new("/data")), None).unwrap(),
+                PathBuf::from("/data/MXU")
+            );
+        }
+    }
+
+    #[test]
+    fn linux_data_dir_rejects_invalid_project_names() {
+        for name in ["", ".", "..", "../MaaEnd", "/tmp/MaaEnd", "a/b", "MaaEnd/"] {
+            let content = serde_json::json!({ "name": name }).to_string();
+            assert!(linux_data_dir(Some(&content), Some(Path::new("/data")), None).is_err());
+        }
+    }
+
+    #[test]
+    fn linux_data_dir_requires_valid_home_without_xdg() {
+        for home in [None, Some(Path::new("")), Some(Path::new("relative"))] {
+            assert!(linux_data_dir(Some(INTERFACE), None, home).is_err());
+        }
+        assert!(linux_data_dir(Some("invalid json"), Some(Path::new("/data")), None).is_err());
+    }
 }

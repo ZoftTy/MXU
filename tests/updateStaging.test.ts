@@ -116,7 +116,7 @@ test('a manual retry after staging is released can extract and install the saved
     'check_changes_json',
     'apply_full_update',
     'cleanup_extract_dir',
-    'move_file_to_old',
+    'move_update_package_to_old',
     'cleanup_update_artifacts',
   ]);
   assert.equal(fixture.storage.has('mxu-pending-update'), false);

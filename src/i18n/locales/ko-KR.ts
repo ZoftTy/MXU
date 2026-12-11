@@ -1,5 +1,6 @@
 export default {
   pi: {
+    missingHotkeyKey: '단축키 “{{combo}}”에 {{placeholder}}에 해당하는 키가 없습니다.',
     PI_DISPLAY_OPTIONS_INVALID: '크기 조정 방식을 하나만 지정하고 양의 정수 크기를 사용하세요.',
     PI_DISPLAY_OPTIONS_UNSUPPORTED:
       '현재 MaaFramework가 선택한 캡처 방식을 지원하지 않습니다. 리소스 패키지를 업데이트하세요.',
@@ -327,6 +328,7 @@ export default {
       pending: '대기 중',
       running: '실행 중',
       succeeded: '완료',
+      cancelled: '취소됨',
       failed: '실패',
     },
     // 작업 호환성
@@ -434,6 +436,27 @@ export default {
 
   // 컨트롤러
   controller: {
+    connectionMode: '연결 방식',
+    harmonyOS: 'HarmonyOS(HDC)',
+    harmonyOSDescription:
+      'MXU 호스트에 hdc를 설치하고 PATH에 추가하세요. 연결된 장치가 정확히 한 대라면 일련번호를 비워 둘 수 있습니다.',
+    harmonyOSSerial: 'HDC 장치 일련번호(선택 사항)',
+    harmonyOSHdcNotFound: 'MXU 호스트의 PATH에서 hdc를 찾을 수 없습니다.',
+    harmonyOSSerialInvalid: '공백 없이 올바른 HDC 장치 일련번호를 입력하세요.',
+    harmonyOSUnavailable: '설치된 MaaFramework에서 HarmonyOS 컨트롤러를 만들 수 없습니다.',
+    win32ChildSession: 'Windows 하위 데스크톱(RDP)',
+    localControllerHostAccessRequired:
+      'MXU 호스트의 데스크톱 앱 또는 localhost로 연 웹 UI에서 이 연결을 시작하세요.',
+    win32ChildSessionBusy:
+      '다른 Windows 하위 데스크톱 연결을 시작하고 있습니다. Windows 로그인 창에서 로그인을 완료하거나 창을 닫은 뒤 다시 시도하세요.',
+    win32ChildSessionConnectTimeout:
+      'Windows 하위 데스크톱 Provider가 제시간에 응답하지 않았습니다. 다시 연결하세요.',
+    win32ChildSessionDescription:
+      '기본 데스크톱의 창 대신 하위 데스크톱 전체를 제어합니다. Windows 로그인 창이 표시되면 그 창에서 로그인하거나 취소하세요.',
+    win32ChildSessionUnsupportedPlatform:
+      'Windows 하위 데스크톱은 Windows 호스트에서만 사용할 수 있습니다.',
+    win32ChildSessionStartFailed:
+      'Windows 하위 데스크톱을 시작하지 못했습니다. Windows 에디션이 하위 세션을 지원하는지, MaaFramework Provider가 설치되어 있는지, 세션이 사용 중이지 않은지 확인하세요.',
     title: '컨트롤러',
     selectController: '컨트롤러 선택',
     adb: 'Android 기기',
@@ -467,6 +490,17 @@ export default {
     connect: '연결',
     disconnect: '연결 해제',
     selectDevice: '기기를 선택하세요',
+    frameworkVersionRequired: '이 연결에는 MaaFramework {{version}} 이상이 필요합니다',
+    deferredWindowDescription: 'StartApp으로 앱을 실행한 후 BindTarget으로 창을 선택합니다.',
+    customControllerNotDeclared: '선택한 사용자 지정 컨트롤러가 프로젝트에 정의되어 있지 않습니다.',
+    customConfigInvalid:
+      'interface.json에서 사용자 지정 컨트롤러의 library와 config 필드를 확인하세요.',
+    customLibraryInvalid:
+      '사용자 지정 컨트롤러 라이브러리는 프로젝트 디렉터리 안에서 읽을 수 있는 파일이어야 합니다.',
+    iosCaptureMethodInvalid:
+      'iOS 화면 캡처에는 Stream 또는 ScreenshotService를 사용하세요. | 또는 쉼표로 조합할 수 있습니다.',
+    iosToolkitRequired: 'iOS 기기를 검색하려면 MaaFramework와 같은 위치에 MaaToolkit을 설치하세요.',
+    deferredWindow: '창을 나중에 연결',
     selectWindow: '윈도우를 선택하세요',
     noDevices: '기기를 찾을 수 없습니다',
     noWindows: '윈도우를 찾을 수 없습니다',
@@ -537,6 +571,27 @@ export default {
     expand: '상단 패널 펼치기',
     collapse: '상단 패널 접기',
     scrollToLogs: '로그 보기',
+    // 运行历史记录
+    history: {
+      title: '기록',
+      empty: '기록이 없습니다',
+      loadFailed: '기록을 불러오지 못했습니다',
+      back: '뒤로',
+      today: '오늘',
+      yesterday: '어제',
+      stopped: '중지됨',
+      notRun: '실행 안 됨',
+      prelude: '준비',
+      other: '기타',
+      logCount: '{{count}}개',
+      expandAll: '모두 펼치기',
+      collapseAll: '모두 접기',
+      durationHours: '{{h}}시간 {{m}}분',
+      durationMinutes: '{{m}}분 {{s}}초',
+      durationSeconds: '{{s}}초',
+      clear: '기록 지우기',
+      clearConfirm: '이 인스턴스의 모든 기록을 지우시겠습니까? 이 작업은 되돌릴 수 없습니다.',
+    },
     // 로그 메시지
     messages: {
       // 연결 메시지
@@ -553,6 +608,7 @@ export default {
       // 작업 메시지
       taskStarting: '작업 시작: {{name}}',
       taskSucceeded: '작업 완료: {{name}}',
+      taskCancelled: '작업 취소됨: {{name}}',
       taskFailed: '작업 실패: {{name}}',
       stopTask: '작업 중지',
       // 예약 메시지
@@ -626,7 +682,7 @@ export default {
     openLogDir: '로그 폴더 열기',
     exportLogs: '로그 내보내기',
     exportLogsHint:
-      '로그와 config를 zip으로 묶고, 약 24.5 MB까지 최신 디버그 이미지를 자동으로 유지; "디버그 이미지 저장" 활성화 시 vision 이미지도 포함',
+      '로그, 설정, 디버그 이미지와 기록된 MaaTrace 세션을 약 24.5 MB 단위의 ZIP 파일로 나누어 내보냅니다.',
     exportingLogs: '로그 내보내는 중...',
     logsExported: '로그를 내보냈습니다',
     exportLogsFailed: '로그 내보내기 실패',
@@ -679,7 +735,7 @@ export default {
   // 환영 대화상자
   welcome: {
     dismiss: '확인했습니다',
-    viewAgain: '환영 메시지 보기',
+    viewAgain: '공지사항 보기',
   },
 
   // 신규 사용자 가이드
@@ -1023,6 +1079,9 @@ export default {
     tempTitle: '압축 파일에서 직접 실행한 것 같습니다',
     tempDescription:
       '프로그램이 임시 폴더에서 실행 중입니다. 닫으면 사라질 수 있습니다. 먼저 압축 파일을 폴더에 풀고 거기서 프로그램을 실행하세요.',
+    missingInterfaceTitle: '압축을 푼 폴더에서 실행하세요',
+    missingInterfaceDescription:
+      '압축 파일 전체를 푼 다음, 해당 폴더에서 프로그램을 더블 클릭하세요. 실행 파일만 따로 복사하지 마세요. 바탕 화면에서 실행하려면 압축을 푼 폴더에서 프로그램을 마우스 오른쪽 버튼으로 클릭한 뒤 ‘보내기’ → ‘바탕 화면에 바로 가기 만들기’를 선택하세요.',
     hint: '팁: "D:\\MaaXXX"와 같은 전용 폴더에 압축을 푸는 것이 좋습니다. 관리하기 쉽도록 바탕화면이나 다운로드 폴더는 피하세요.',
     exit: '종료',
   },

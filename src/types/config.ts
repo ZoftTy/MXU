@@ -1,6 +1,6 @@
 // MXU 配置文件结构 (mxu.json)
 
-import type { ActionConfig, OptionValue } from './interface';
+import type { ActionConfig, OptionValue, SavedDeviceInfo } from './interface';
 import type { AccentColor, CustomAccent } from '@/themes/types';
 import type { BuiltinSkinId } from '@/skins/types';
 
@@ -26,25 +26,11 @@ export interface SavedTask {
   optionValues: Record<string, OptionValue>;
   /** 任务卡片是否展开；缺省 = 收起，向后兼容 */
   expanded?: boolean;
-  /** 各选项的子选项折叠状态（optionKey → 是否折叠）；缺省 = 展开，向后兼容 */
+  /** 各选项的子选项折叠状态（optionKey → 是否折叠）。缺省时：顶层分组折叠、更深的子选项展开 */
   collapsedOptions?: Record<string, boolean>;
 }
 
-// 保存的设备信息
-export interface SavedDeviceInfo {
-  // ADB 设备：保存设备名称
-  adbDeviceName?: string;
-  // ADB 设备：保存设备地址（新配置优先，旧配置仍可按名称匹配）
-  adbDeviceAddress?: string;
-  // Win32/MacOS/Gamepad：保存窗口名称
-  windowName?: string;
-  // WlRoots：保存 Wayland socket 路径
-  wlrSocketPath?: string;
-  // PlayCover：保存地址
-  playcoverAddress?: string;
-  /** Win32 连接窗口对应的进程可执行文件路径 */
-  connectedProgramPath?: string;
-}
+export type { SavedDeviceInfo } from './interface';
 
 /** 旧版单个前置程序配置（不含 id，用于向后兼容读取） */
 export interface LegacyActionConfig {

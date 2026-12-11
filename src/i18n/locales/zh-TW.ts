@@ -1,5 +1,6 @@
 export default {
   pi: {
+    missingHotkeyKey: '快速鍵「{{combo}}」缺少 {{placeholder}} 引用的按鍵。',
     PI_DISPLAY_OPTIONS_INVALID: '請只設定一種截圖縮放模式，並使用正整數尺寸。',
     PI_DISPLAY_OPTIONS_UNSUPPORTED: '目前的 MaaFramework 不支援此截圖模式，請更新資源包。',
   },
@@ -319,6 +320,7 @@ export default {
       pending: '等待中',
       running: '執行中',
       succeeded: '已完成',
+      cancelled: '已取消',
       failed: '執行失敗',
     },
     // 任務相容性
@@ -424,6 +426,25 @@ export default {
 
   // 控制器
   controller: {
+    connectionMode: '連線方式',
+    harmonyOS: 'HarmonyOS（HDC）',
+    harmonyOSDescription:
+      '請在執行 MXU 的主機上安裝 hdc 並將其加入 PATH。只有一台裝置連線時可留空序號。',
+    harmonyOSSerial: 'HDC 裝置序號（選填）',
+    harmonyOSHdcNotFound: '在 MXU 主機的 PATH 中找不到 hdc。',
+    harmonyOSSerialInvalid: '請輸入有效的 HDC 裝置序號，序號不能含空白。',
+    harmonyOSUnavailable: '已安裝的 MaaFramework 無法建立 HarmonyOS 控制器。',
+    win32ChildSession: 'Windows 子桌面（RDP）',
+    localControllerHostAccessRequired:
+      '請在執行 MXU 的主機上使用桌面應用程式，或透過 localhost 開啟的 Web UI 發起連線。',
+    win32ChildSessionBusy:
+      '另一個 Windows 子桌面連線正在啟動。請先完成或關閉 Windows 登入視窗，再重試。',
+    win32ChildSessionConnectTimeout: 'Windows 子桌面的 Provider 回應逾時。請重新連線。',
+    win32ChildSessionDescription:
+      '控制整個子桌面，不使用主桌面的視窗。如果 Windows 彈出登入視窗，請在系統視窗中完成或取消登入。',
+    win32ChildSessionUnsupportedPlatform: '只有 Windows 主機支援 Windows 子桌面。',
+    win32ChildSessionStartFailed:
+      '無法啟動 Windows 子桌面。請確認目前的 Windows 版本支援子工作階段、已安裝 MaaFramework Provider，且工作階段未被占用。',
     title: '控制器',
     selectController: '選擇控制器',
     adb: 'Android 裝置',
@@ -454,6 +475,14 @@ export default {
     connect: '連接',
     disconnect: '中斷連接',
     selectDevice: '請選擇裝置',
+    frameworkVersionRequired: '此連線需要 MaaFramework {{version}} 或更新版本',
+    deferredWindowDescription: '用 StartApp 啟動程式，再用 BindTarget 選擇視窗。',
+    customControllerNotDeclared: '目前專案未宣告所選的自訂控制器。',
+    customConfigInvalid: '請檢查 interface.json 中自訂控制器的 library 和 config 欄位。',
+    customLibraryInvalid: '自訂控制器動態程式庫必須是專案目錄中可讀取的檔案。',
+    iosCaptureMethodInvalid: 'iOS 截圖方式支援 Stream 和 ScreenshotService，可用 | 或逗號組合。',
+    iosToolkitRequired: '請將 MaaToolkit 安裝至 MaaFramework 執行階段目錄，以搜尋 iOS 裝置。',
+    deferredWindow: '任務執行時再綁定視窗',
     selectWindow: '請選擇視窗',
     noDevices: '未找到裝置',
     noWindows: '未找到視窗',
@@ -522,6 +551,27 @@ export default {
     expand: '展開上方面板',
     collapse: '摺疊上方面板',
     scrollToLogs: '查看日誌',
+    // 运行历史记录
+    history: {
+      title: '歷史記錄',
+      empty: '暫無歷史記錄',
+      loadFailed: '讀取歷史記錄失敗',
+      back: '返回',
+      today: '今天',
+      yesterday: '昨天',
+      stopped: '已停止',
+      notRun: '未執行',
+      prelude: '準備',
+      other: '其他',
+      logCount: '{{count}} 條',
+      expandAll: '全部展開',
+      collapseAll: '全部摺疊',
+      durationHours: '{{h}}小時{{m}}分',
+      durationMinutes: '{{m}}分{{s}}秒',
+      durationSeconds: '{{s}}秒',
+      clear: '清空歷史記錄',
+      clearConfirm: '確定清空目前實例的全部歷史記錄嗎？此操作無法復原。',
+    },
     // 日誌訊息
     messages: {
       // 連接訊息
@@ -538,6 +588,7 @@ export default {
       // 任務訊息
       taskStarting: '任務開始: {{name}}',
       taskSucceeded: '任務完成: {{name}}',
+      taskCancelled: '任務已取消: {{name}}',
       taskFailed: '任務失敗: {{name}}',
       stopTask: '停止任務',
       // 定時任務訊息
@@ -609,8 +660,7 @@ export default {
     openConfigDir: '開啟設定目錄',
     openLogDir: '開啟日誌目錄',
     exportLogs: '匯出日誌',
-    exportLogsHint:
-      '打包日誌與 config，並依 24.5 MB 上限自動保留最近的除錯圖片；開啟「儲存偵錯圖片」時同時打包 vision 圖片',
+    exportLogsHint: '匯出日誌、設定、偵錯圖片及已有的 MaaTrace 工作階段，並以約 24.5 MB 分卷打包。',
     exportingLogs: '正在匯出日誌...',
     logsExported: '日誌已匯出',
     exportLogsFailed: '匯出日誌失敗',
@@ -653,7 +703,7 @@ export default {
   // 欢迎彈窗
   welcome: {
     dismiss: '我知道了',
-    viewAgain: '查看歡迎資訊',
+    viewAgain: '查看公告資訊',
   },
 
   // 新用戶引導
@@ -991,6 +1041,9 @@ export default {
     tempTitle: '你好像直接雙擊壓縮檔裡的程式了',
     tempDescription:
       '程式現在在暫存目錄裡跑著呢，一關掉可能就沒了。先把壓縮檔解壓到一個資料夾裡，再開啟裡面的程式吧。',
+    missingInterfaceTitle: '請從解壓縮後的資料夾啟動',
+    missingInterfaceDescription:
+      '請將壓縮檔完整解壓縮，再在解壓縮後的資料夾中點兩下程式。請勿單獨複製程式檔案。若要從桌面啟動，請在解壓縮後的資料夾中以滑鼠右鍵點選程式，再選擇「傳送到」→「桌面（建立捷徑）」。',
     hint: '小提示：建議解壓到一個專門的資料夾，比如「D:\\MaaXXX」，别放桌面或者下載資料夾，那樣更方便管理。',
     exit: '退出程式',
   },

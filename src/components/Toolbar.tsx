@@ -40,13 +40,23 @@ import { normalizeAgentConfigs } from '@/types/interface';
 import {
   buildDesktopWindowControllerConfig,
   buildLinuxControllerConfig,
+  buildCustomControllerConfig,
   getDesktopWindowFilters,
   findMatchingAdbDevice,
   getLinuxDeviceName,
   getLinuxDiscoveryNeeds,
   isDesktopWindowControllerType,
 } from '@/utils/controller';
+import { buildIosControllerConfig } from '@/utils/iosController';
 import { buildPlayCoverControllerConfig } from '@/utils/playCoverController';
+import {
+  buildLocalControllerConfig,
+  getLocalControllerConnection,
+  getLocalControllerLabelKey,
+  getLocalControllerTargetName,
+  MIN_LOCAL_CONTROLLER_VERSION,
+  supportsLocalControllerConnections,
+} from '@/utils/localControllerConnection';
 import { SchedulePanel } from './SchedulePanel';
 import type {
   Instance,
@@ -67,6 +77,7 @@ import {
 } from '@/components/connection/callbackCache';
 import { scheduleService } from '@/services/scheduleService';
 import { stopInstanceTasks } from '@/services/taskStopService';
+import { SHOW_RUN_LOGS_EVENT } from '@/services/runHistoryService';
 import { taskStartService, type TaskStartOptions } from '@/services/taskStartService';
 import { isTaskSelectedForRun, filterTasksForRun } from '@/utils/taskRunFilter';
 import { isTauri } from '@/utils/paths';
@@ -327,12 +338,17 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
    * @param options 启动选项
    * @returns 是否成功启动
    */
-  const startTasksForInstance = useCallback(
+  const runStartTasksForInstance = useCallback(
     async (targetInstance: Instance, options?: TaskStartOptions): Promise<boolean> => {
-      const { schedulePolicyName, onPhaseChange, startFromTaskId, singleTaskId } = options || {};
+      const { schedulePolicyName, onPhaseChange, startFromTaskId, singleTaskId, startupRun } =
+        options || {};
       const targetId = targetInstance.id;
       const targetTasks = targetInstance.selectedTasks || [];
       lastStartCancelledRef.current = false;
+      // 启动过程（连接、失败原因等）都输出在运行日志里，先切回运行日志
+      window.dispatchEvent(
+        new CustomEvent(SHOW_RUN_LOGS_EVENT, { detail: { instanceId: targetId } }),
+      );
 
       const failStart = (reason: string): false => {
         const message = `${t('taskList.autoConnect.startFailed')}: ${reason}`;
@@ -441,14 +457,17 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
       const controller = projectInterface?.controller.find((c) => c.name === controllerName);
       const resource = projectInterface?.resource.find((r) => r.name === resourceName);
       const savedDevice = targetInstance.savedDevice;
+      const localConnection = getLocalControllerConnection(controller, savedDevice);
 
       // 检查是否有保存的设备配置
       const hasSavedDevice = Boolean(
-        savedDevice &&
-        (savedDevice.adbDeviceName ||
-          savedDevice.windowName ||
-          savedDevice.wlrSocketPath ||
-          savedDevice.playcoverAddress),
+        localConnection ||
+        (savedDevice &&
+          (savedDevice.adbDeviceName ||
+            savedDevice.windowName ||
+            savedDevice.wlrSocketPath ||
+            savedDevice.iosUdid ||
+            savedDevice.playcoverAddress)),
       );
       if (!controller) {
         return failStart(t('errors.controllerNotFound'));
@@ -457,6 +476,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
       // 只有依赖 Windows 交互式桌面的实际控制器才受锁屏限制。
       // ADB、Linux 和 PlayCover 均可在锁屏时运行。
       if (
+        localConnection?.type !== 'Win32ChildSession' &&
         requiresUnlockedWorkstation(controller.type) &&
         (await maaService.isWorkstationLocked())
       ) {
@@ -479,6 +499,23 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
       }
 
       try {
+        if (localConnection) {
+          if (useAppStore.getState().localConnectionAttempts[targetId]) {
+            return failStart(t('controller.connecting'));
+          }
+          await ensureMaaInitialized();
+          if (!isTargetConnected && !useAppStore.getState().localControllerAccess) {
+            return failStart(t('controller.localControllerHostAccessRequired'));
+          }
+          if (!supportsLocalControllerConnections(useAppStore.getState().maaVersion)) {
+            return failStart(
+              t('controller.frameworkVersionRequired', {
+                version: `v${MIN_LOCAL_CONTROLLER_VERSION}`,
+              }),
+            );
+          }
+        }
+
         let needsReconnect = false;
         let shouldDelayAfterAdbConnected = false;
 
@@ -589,7 +626,9 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
               );
               throwIfPreActionStopped(targetId);
               preActionExecuted = true;
-              needsReconnect = true;
+              // These programs run on the host. Starting one does not replace
+              // the child desktop's controller. Check its actual state below.
+              needsReconnect = localConnection?.type !== 'Win32ChildSession';
 
               if (exitCode !== 0) {
                 log.warn(`实例 ${targetInstance.name}: 前置动作退出码非零:`, exitCode);
@@ -606,7 +645,11 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
             }
 
             // 所有前置程序执行完毕后，等待设备/窗口就绪再连接
-            const shouldWaitAfterPreActions = preActionExecuted && !!controller;
+            const shouldWaitAfterPreActions =
+              preActionExecuted &&
+              !!controller &&
+              !localConnection &&
+              !(controller.type === 'Win32' && savedDevice?.deferredWin32Target);
             if (shouldWaitAfterPreActions && controller) {
               const controllerType = controller.type;
               const isWindowType = isDesktopWindowControllerType(controllerType);
@@ -740,6 +783,11 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
           }
         }
 
+        // A remote WebUI may use a connection already opened on the host, but cannot
+        // open or replace it. Check the existing connection after pre-actions.
+        if (localConnection && !useAppStore.getState().localControllerAccess)
+          needsReconnect = false;
+
         // 前置程序重启了应用，旧连接已失效，重置连接状态以强制重新连接
         if (needsReconnect && isTargetConnected) {
           log.info(`实例 ${targetInstance.name}: 前置程序已重启应用，重置连接状态以重新连接`);
@@ -760,6 +808,9 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
 
         // 如果未连接（或需要重连），尝试自动连接
         if (!isTargetConnected || needsReconnect) {
+          if (localConnection && !useAppStore.getState().localControllerAccess) {
+            return failStart(t('controller.localControllerHostAccessRequired'));
+          }
           const controllerType = controller?.type;
 
           await ensureMaaInitialized();
@@ -767,11 +818,40 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
             log.warn('创建实例失败（可能已存在）:', err);
           });
 
+          if (
+            localConnection?.type === 'Win32ChildSession' &&
+            !useAppStore.getState().instances.some((instance) => instance.id === targetId)
+          ) {
+            await maaService.destroyInstance(targetId).catch(() => {});
+            return false;
+          }
+
           let config: ControllerConfig | null = null;
           let deviceName = '';
           let targetType: 'device' | 'window' = 'device';
 
-          if (canUseSavedDevice && savedDevice && controllerType) {
+          if (localConnection) {
+            config = buildLocalControllerConfig(controller, localConnection);
+            deviceName = getLocalControllerTargetName(
+              localConnection,
+              t(getLocalControllerLabelKey(localConnection.type)),
+            );
+          } else if (controller?.type === 'IOS') {
+            const udid =
+              controller.ios?.udid ||
+              savedDevice?.iosUdid ||
+              (await maaService.findIosDevices(controller.ios))[0]?.udid;
+            if (!udid) return failStart(t('taskList.autoConnect.noDeviceFound'));
+            config = buildIosControllerConfig(controller, udid);
+            deviceName = udid;
+          } else if (controller?.type === 'Win32' && savedDevice?.deferredWin32Target) {
+            config = buildDesktopWindowControllerConfig(controller, 0);
+            deviceName = t('controller.deferredWindow');
+            targetType = 'window';
+          } else if (controller?.type === 'Custom') {
+            config = buildCustomControllerConfig(controller);
+            deviceName = controller.name;
+          } else if (canUseSavedDevice && savedDevice && controllerType) {
             // 有保存的设备配置，地址优先匹配，兼容旧配置按名称匹配
             log.info(`实例 ${targetInstance.name}: 自动连接已保存的设备...`);
             onPhaseChange?.('searching');
@@ -907,28 +987,71 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
 
           const maxRetries = 3;
           let connectResult = false;
+          const localAttempt = localConnection
+            ? useAppStore.getState().beginLocalConnectionAttempt(targetId)
+            : undefined;
+          if (localConnection && !localAttempt) return failStart(t('controller.connecting'));
 
-          for (let retry = 0; retry < maxRetries && !connectResult; retry++) {
-            if (retry > 0) {
-              throwIfPreActionStopped(targetId);
-              log.info(`实例 ${targetInstance.name}: 连接失败，第 ${retry} 次重试...`);
-              addLog(targetId, {
-                type: 'info',
-                message: t('taskList.autoConnect.retryConnect', { attempt: retry }),
-              });
-              await waitWithStopCheck(2000, targetId);
+          let unsubscribe: (() => void) | undefined;
+          const cancelled =
+            localAttempt &&
+            new Promise<never>((_, reject) => {
+              unsubscribe = useAppStore.subscribe(
+                (state) => state.localConnectionAttempts[targetId],
+                (current) => {
+                  if (current !== localAttempt)
+                    reject(
+                      new ControllerConnectionSupersededError(t('controller.connectionSuperseded')),
+                    );
+                },
+              );
+            });
+          const interruptible = <T,>(work: Promise<T>) =>
+            cancelled ? Promise.race([work, cancelled]) : work;
+
+          try {
+            for (let retry = 0; retry < maxRetries && !connectResult; retry++) {
+              if (retry > 0) {
+                throwIfPreActionStopped(targetId);
+                log.info(`实例 ${targetInstance.name}: 连接失败，第 ${retry} 次重试...`);
+                addLog(targetId, {
+                  type: 'info',
+                  message: t('taskList.autoConnect.retryConnect', { attempt: retry }),
+                });
+                await interruptible(waitWithStopCheck(2000, targetId));
+              }
+
+              // Start the cache before posting, including native/synthetic callbacks
+              // which can arrive before connectController returns its operation ID.
+              await interruptible(startGlobalCallbackListener());
+              if (
+                localAttempt &&
+                useAppStore.getState().localConnectionAttempts[targetId] !== localAttempt
+              ) {
+                throw new ControllerConnectionSupersededError(t('controller.connectionSuperseded'));
+              }
+              const ctrlId = await interruptible(maaService.connectController(targetId, config));
+              registerCtrlIdName(targetId, ctrlId, deviceName, targetType);
+              // A state-changed notification belongs to the instance, not this request.
+              // Only this globally unique action ID can complete this connection.
+              connectResult = (await interruptible(waitForCtrlResult(ctrlId))) === 'succeeded';
+              if (connectResult && !localAttempt) {
+                if (config.type === 'IOS')
+                  useAppStore.getState().setInstanceSavedDevice(targetId, { iosUdid: config.udid });
+                setInstanceConnectionStatus(targetId, 'Connected');
+              }
             }
-
-            // Start the cache before posting, including native/synthetic callbacks
-            // which can arrive before connectController returns its operation ID.
-            await startGlobalCallbackListener();
-            const ctrlId = await maaService.connectController(targetId, config);
-            registerCtrlIdName(targetId, ctrlId, deviceName, targetType);
-            // A state-changed notification belongs to the instance, not this request.
-            // Only this globally unique action ID can complete this connection.
-            connectResult = (await waitForCtrlResult(ctrlId)) === 'succeeded';
-            if (connectResult) {
-              setInstanceConnectionStatus(targetId, 'Connected');
+          } finally {
+            unsubscribe?.();
+            if (localAttempt) {
+              const finished = useAppStore
+                .getState()
+                .finishLocalConnectionAttempt(
+                  targetId,
+                  localAttempt,
+                  connectResult ? 'Connected' : 'Disconnected',
+                );
+              if (!finished) connectResult = false;
             }
           }
 
@@ -1104,6 +1227,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
             useAppStore.getState().globalOptionValues,
             projectInterface?.option ?? {},
           ),
+          startupRun,
         );
 
         startedTaskIds.forEach((maaTaskId, index) => {
@@ -1222,6 +1346,20 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
       throwIfPreActionStopped,
       waitWithStopCheck,
     ],
+  );
+
+  // 启动流程中 isRunning 尚未置位，从第一个异步检查起就标记启动中，阻止自动安装更新替换文件
+  const startTasksForInstance = useCallback(
+    async (targetInstance: Instance, options?: TaskStartOptions): Promise<boolean> => {
+      const { beginInstanceStarting, endInstanceStarting } = useAppStore.getState();
+      beginInstanceStarting(targetInstance.id);
+      try {
+        return await runStartTasksForInstance(targetInstance, options);
+      } finally {
+        endInstanceStarting(targetInstance.id);
+      }
+    },
+    [runStartTasksForInstance],
   );
 
   // 调度服务：使用 ref 保持回调始终指向最新闭包
@@ -1364,6 +1502,8 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
       // isStarting 是 state，disabled 要等重新渲染才生效，挡不住同一 tick 内的连点
       if (startingRef.current) return;
       startingRef.current = true;
+      // 权限检查也是异步的，提前标记启动中，避免检查期间下载完成触发自动安装
+      useAppStore.getState().beginInstanceStarting(instance.id);
 
       try {
         // 检查是否需要管理员权限
@@ -1396,6 +1536,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
         log.error('启动前检查异常:', err);
       } finally {
         startingRef.current = false;
+        useAppStore.getState().endInstanceStarting(instance.id);
       }
     }
   };
@@ -1442,6 +1583,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
       try {
         const success = await startTasksForInstance(currentInstance, {
           onPhaseChange: setAutoConnectPhase,
+          startupRun: detail?.source === 'autostart',
         });
         if (isHotkey && success) {
           addLog(currentInstance.id, {
