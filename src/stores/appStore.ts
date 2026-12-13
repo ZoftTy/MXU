@@ -1,6 +1,5 @@
 import i18n, { getInterfaceLangKey, setLanguage as setI18nLanguage } from '@/i18n';
 import { saveConfig } from '@/services/configService';
-import { normalizeSavedLocalConnection } from '@/utils/localControllerConnection';
 import { maaService } from '@/services/maaService';
 import { isTelemetryBlockedByBuild, setTelemetryEnabled } from '@/services/telemetryService';
 import {
@@ -16,6 +15,7 @@ import type {
   LegacyActionConfig,
   MxuConfig,
   RecentlyClosedInstance,
+  SavedDeviceInfo,
   SavedTask,
 } from '@/types/config';
 import {
@@ -48,6 +48,7 @@ import {
   getPretaskItem,
   buildPretaskDef,
   resolveCompatTaskDef,
+  isQueueTaskVisible,
 } from '@/types/pretasks';
 import { decryptCdk, decryptGithubPat, encryptCdk, encryptGithubPat } from '@/utils/cdkCrypto';
 import {
@@ -129,6 +130,21 @@ function normalizeSchedulePolicies(inst: {
     weekdays: policy.weekdays,
     times: Array.isArray(policy.times) ? policy.times : [],
   }));
+}
+
+/** 旧配置可能保存了项目未声明的连接方式，只保留原生设备信息。 */
+function normalizeSavedDevice(device?: SavedDeviceInfo): SavedDeviceInfo | undefined {
+  if (!device || typeof device !== 'object') return undefined;
+  if (!('localConnection' in device) && !('deferredWin32Target' in device)) return device;
+  const {
+    localConnection: _local,
+    deferredWin32Target: _deferred,
+    ...native
+  } = device as SavedDeviceInfo & {
+    localConnection?: unknown;
+    deferredWin32Target?: unknown;
+  };
+  return Object.keys(native).length ? native : undefined;
 }
 
 /** 向后兼容：将旧版单个 preAction 迁移为 preActions 数组 */
@@ -533,10 +549,6 @@ export const useAppStore = create<AppState>()(
     },
 
     removeInstance: (id) => {
-      const usesChildSession = get().instances.some(
-        (instance) =>
-          instance.id === id && instance.savedDevice?.localConnection?.type === 'Win32ChildSession',
-      );
       get().clearControllerRuntimeState(id);
 
       set((state) => {
@@ -596,13 +608,6 @@ export const useAppStore = create<AppState>()(
           ...autoStartUpdate,
         };
       });
-
-      if (usesChildSession) {
-        // The instance owns an exclusive Windows Provider even after its tab disappears.
-        void maaService.destroyInstance(id).catch((err) => {
-          loggers.app.warn(`关闭实例 ${id} 的 Windows 子会话失败`, err);
-        });
-      }
     },
 
     setActiveInstance: (id) => set({ activeInstanceId: id }),
@@ -1117,6 +1122,15 @@ export const useAppStore = create<AppState>()(
             return {
               ...i,
               selectedTasks: i.selectedTasks.map((t) => {
+                if (
+                  !isQueueTaskVisible(
+                    state.projectInterface,
+                    t.taskName,
+                    controllerName,
+                    resourceName,
+                  )
+                )
+                  return t;
                 if (!enabled) return { ...t, enabled: false, runOnce: false };
                 // 全选时不兼容的任务显式禁用
                 const taskDef = resolveCompatTaskDef(state.projectInterface, t.taskName);
@@ -1131,19 +1145,20 @@ export const useAppStore = create<AppState>()(
       }),
 
     collapseAllTasks: (instanceId, expanded) => {
-      get()
-        .instances.find((i) => i.id === instanceId)
-        ?.selectedTasks.forEach((t) => taskViewSync.markChanged(t.id));
-      set((state) => ({
-        instances: state.instances.map((i) =>
-          i.id === instanceId
-            ? {
-                ...i,
-                selectedTasks: i.selectedTasks.map((t) => ({ ...t, expanded })),
-              }
-            : i,
-        ),
-      }));
+      const state = get();
+      const instance = state.instances.find((item) => item.id === instanceId);
+      if (!instance) return;
+      const { controllerName, resourceName } = getCurrentControllerAndResource(state, instanceId);
+      const selectedTasks = instance.selectedTasks.map((task) => {
+        if (
+          task.expanded === expanded ||
+          !isQueueTaskVisible(state.projectInterface, task.taskName, controllerName, resourceName)
+        )
+          return task;
+        taskViewSync.markChanged(task.id);
+        return { ...task, expanded };
+      });
+      state.updateInstance(instanceId, { selectedTasks });
     },
 
     renameTask: (instanceId, taskId, newName) =>
@@ -1533,7 +1548,7 @@ export const useAppStore = create<AppState>()(
           resourceId: inst.resourceId,
           controllerName: inst.controllerName,
           resourceName: inst.resourceName,
-          savedDevice: normalizeSavedLocalConnection(inst.savedDevice),
+          savedDevice: normalizeSavedDevice(inst.savedDevice),
           selectedTasks: savedTasks,
           isRunning: prevRunningByInstance.get(inst.id) ?? false,
           schedulePolicies: normalizeSchedulePolicies(inst),
@@ -1706,7 +1721,7 @@ export const useAppStore = create<AppState>()(
         },
         recentlyClosed: (config.recentlyClosed || []).map((rc) => ({
           ...rc,
-          savedDevice: normalizeSavedLocalConnection(rc.savedDevice),
+          savedDevice: normalizeSavedDevice(rc.savedDevice),
           tasks: rc.tasks.map((t) =>
             isMxuSpecialTask(t.taskName)
               ? t
@@ -1758,8 +1773,6 @@ export const useAppStore = create<AppState>()(
     // MaaFramework 状态
     maaInitialized: false,
     maaVersion: null,
-    localControllerAccess: isTauri(),
-    setLocalControllerAccess: (allowed) => set({ localControllerAccess: allowed }),
     setMaaInitialized: (initialized, version) =>
       set({
         maaInitialized: initialized,
@@ -1768,36 +1781,6 @@ export const useAppStore = create<AppState>()(
 
     // 实例运行时状态
     instanceConnectionStatus: {},
-    localConnectionAttempts: {},
-    beginLocalConnectionAttempt: (instanceId) => {
-      const state = get();
-      if (
-        state.localConnectionAttempts[instanceId] ||
-        !state.instances.some((i) => i.id === instanceId)
-      ) {
-        return undefined;
-      }
-      const attempt = Symbol();
-      set({
-        localConnectionAttempts: { ...state.localConnectionAttempts, [instanceId]: attempt },
-        instanceConnectionStatus: { ...state.instanceConnectionStatus, [instanceId]: 'Connecting' },
-      });
-      return attempt;
-    },
-    finishLocalConnectionAttempt: (instanceId, attempt, status) => {
-      const state = get();
-      if (state.localConnectionAttempts[instanceId] !== attempt) return false;
-      const { [instanceId]: _finished, ...remaining } = state.localConnectionAttempts;
-      set({
-        localConnectionAttempts: remaining,
-        instanceConnectionStatus: { ...state.instanceConnectionStatus, [instanceId]: status },
-      });
-      return true;
-    },
-    cancelLocalConnectionAttempt: (instanceId) => {
-      const attempt = get().localConnectionAttempts[instanceId];
-      if (attempt) get().finishLocalConnectionAttempt(instanceId, attempt, 'Disconnected');
-    },
     instanceResourceLoaded: {},
     instanceCurrentTaskId: {},
     instanceTaskStatus: {},
@@ -1952,9 +1935,7 @@ export const useAppStore = create<AppState>()(
     setInstanceSavedDevice: (instanceId, savedDevice) =>
       set((state) => ({
         instances: state.instances.map((i) =>
-          i.id === instanceId
-            ? { ...i, savedDevice: normalizeSavedLocalConnection(savedDevice) }
-            : i,
+          i.id === instanceId ? { ...i, savedDevice: normalizeSavedDevice(savedDevice) } : i,
         ),
       })),
 
@@ -2068,11 +2049,7 @@ export const useAppStore = create<AppState>()(
     restoreBackendStates: (states, options) =>
       set((currentState) => {
         const skipRunning = options?.skipRunningState ?? false;
-        // Login and handshake are pending in this client, including before PUT
-        // creates the backend instance. A snapshot cannot finish our request.
-        const connectionStatus: Record<string, ConnectionStatus> = Object.fromEntries(
-          Object.keys(currentState.localConnectionAttempts).map((id) => [id, 'Connecting']),
-        );
+        const connectionStatus: Record<string, ConnectionStatus> = {};
         const resourceLoaded: Record<string, boolean> = {};
         const taskStatus: Record<string, TaskStatus | null> = {};
         const instanceTaskRunStatus: Record<string, Record<string, TaskRunStatus>> = {};
@@ -2091,9 +2068,7 @@ export const useAppStore = create<AppState>()(
         });
 
         for (const [instanceId, state] of Object.entries(states.instances)) {
-          if (!currentState.localConnectionAttempts[instanceId]) {
-            connectionStatus[instanceId] = state.connected ? 'Connected' : 'Disconnected';
-          }
+          connectionStatus[instanceId] = state.connected ? 'Connected' : 'Disconnected';
           resourceLoaded[instanceId] = state.resourceLoaded;
 
           // 从后端 task_run_state 恢复任务运行状态
@@ -2130,6 +2105,12 @@ export const useAppStore = create<AppState>()(
               taskStatus[instanceId] = 'Failed';
             }
           }
+        }
+
+        // 快照只包含 connected，重建实例期间甚至可能缺少该实例。
+        // 面板发起的连接由对应的请求结果结束，不能被中途的快照解锁。
+        for (const [instanceId, status] of Object.entries(currentState.instanceConnectionStatus)) {
+          if (status === 'Connecting') connectionStatus[instanceId] = status;
         }
 
         return {
@@ -2514,8 +2495,6 @@ export const useAppStore = create<AppState>()(
         const { [instanceId]: _removedCtrlIds, ...restInstanceCtrlIds } = state.instanceCtrlIds;
         const { [instanceId]: _removedConnectionStatus, ...restConnectionStatus } =
           state.instanceConnectionStatus;
-        const { [instanceId]: _removedAttempt, ...restConnectionAttempts } =
-          state.localConnectionAttempts;
         const { [instanceId]: _removedResourceLoaded, ...restResourceLoaded } =
           state.instanceResourceLoaded;
         const { [instanceId]: _removedCurrentTaskId, ...restCurrentTaskId } =
@@ -2527,7 +2506,6 @@ export const useAppStore = create<AppState>()(
           ctrlIdToType: nextCtrlIdToType,
           instanceCtrlIds: restInstanceCtrlIds,
           instanceConnectionStatus: restConnectionStatus,
-          localConnectionAttempts: restConnectionAttempts,
           instanceResourceLoaded: restResourceLoaded,
           instanceCurrentTaskId: restCurrentTaskId,
           instanceTaskStatus: restTaskStatus,

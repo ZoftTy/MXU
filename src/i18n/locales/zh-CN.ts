@@ -29,6 +29,14 @@ export default {
   },
 
   // 标题栏
+  workspace: {
+    instances: '实例',
+    navigation: '工作区导航',
+    device: '设备',
+    inspector: '设备与运行状态',
+    selection: '已选 {{selected}} / {{total}}',
+    back: '返回工作区',
+  },
   titleBar: {
     newTab: '新标签页',
     closeTab: '关闭标签页',
@@ -297,6 +305,7 @@ export default {
 
   // 任务项
   taskItem: {
+    jumpToGroup: '返回“{{name}}”分组开头',
     options: '配置选项',
     noOptions: '无可配置选项',
     enabled: '已启用',
@@ -430,25 +439,6 @@ export default {
 
   // 控制器
   controller: {
-    connectionMode: '连接方式',
-    harmonyOS: 'HarmonyOS（HDC）',
-    harmonyOSDescription:
-      '请在运行 MXU 的主机上安装 hdc 并将其加入 PATH。只有一台设备连接时可留空序列号。',
-    harmonyOSSerial: 'HDC 设备序列号（选填）',
-    harmonyOSHdcNotFound: '在 MXU 主机的 PATH 中找不到 hdc。',
-    harmonyOSSerialInvalid: '请输入有效的 HDC 设备序列号，序列号不能含空格。',
-    harmonyOSUnavailable: '已安装的 MaaFramework 无法创建 HarmonyOS 控制器。',
-    win32ChildSession: 'Windows 子桌面（RDP）',
-    localControllerHostAccessRequired:
-      '请在运行 MXU 的主机上使用桌面应用，或通过 localhost 打开的 Web UI 发起连接。',
-    win32ChildSessionBusy:
-      '另一个 Windows 子桌面连接正在启动。请先完成或关闭 Windows 登录窗口，再重试。',
-    win32ChildSessionConnectTimeout: 'Windows 子桌面的 Provider 响应超时。请重新连接。',
-    win32ChildSessionDescription:
-      '控制整个子桌面，不使用主桌面的窗口。如果 Windows 弹出登录窗口，请在系统窗口中完成或取消登录。',
-    win32ChildSessionUnsupportedPlatform: '仅 Windows 主机支持 Windows 子桌面。',
-    win32ChildSessionStartFailed:
-      '无法启动 Windows 子桌面。请确认当前 Windows 版本支持子会话、已安装 MaaFramework Provider 且子会话未被占用。',
     title: '控制器',
     selectController: '选择控制器',
     adb: 'Android 设备',
@@ -480,13 +470,13 @@ export default {
     disconnect: '断开连接',
     selectDevice: '请选择设备',
     frameworkVersionRequired: '此连接需要 MaaFramework {{version}} 或更高版本',
-    deferredWindowDescription: '用 StartApp 启动程序，再用 BindTarget 选择窗口。',
+    methodInvalid: 'interface.json 中的 {{field}} 取值无效，请按 PI 协议指定一种支持的方式。',
+    windowRegexInvalid: '请检查 interface.json 中的窗口匹配正则表达式。',
     customControllerNotDeclared: '当前项目未声明所选的自定义控制器。',
     customConfigInvalid: '请检查 interface.json 中自定义控制器的 library 和 config 字段。',
     customLibraryInvalid: '自定义控制器动态库必须是项目目录中可读取的文件。',
     iosCaptureMethodInvalid: 'iOS 截图方式支持 Stream 和 ScreenshotService，可用 | 或逗号组合。',
     iosToolkitRequired: '请在 MaaFramework 运行库目录安装 MaaToolkit，以发现 iOS 设备。',
-    deferredWindow: '任务运行时再绑定窗口',
     selectWindow: '请选择窗口',
     noDevices: '未找到设备',
     noWindows: '未找到窗口',
@@ -546,6 +536,8 @@ export default {
 
   // 日志/信息流
   logs: {
+    compactTitle: '日志',
+    compactHistory: '历史',
     title: '运行日志',
     clear: '清空',
     autoscroll: '自动滚动',
@@ -602,6 +594,8 @@ export default {
       agentStarted: 'Agent 已启动',
       agentConnected: 'Agent 已连接',
       agentDisconnected: 'Agent 已断开',
+      agentExited:
+        'Agent 进程意外退出（{{status}}），已停止任务。请检查系统内存是否已满，释放内存后重试',
       agentFailed: 'Agent 启动失败',
       agentLogFloodWarning:
         'Agent 处于日志风暴状态，为避免性能问题已暂停显示日志，完整日志可在本地日志文件中查看',
