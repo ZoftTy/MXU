@@ -15,12 +15,11 @@ function luminance(rgb: number[]) {
 }
 
 // Use white where possible, with a dark fallback for light fills.
-// WCAG ratios understate white on saturated mid-tone fills (e.g. #008B45),
-// so white is kept down to 3:1 instead of flipping to dark text.
-export function textOnFill(fill: string) {
+// Text needs the AA 4.5:1 ratio; control marks may request a lower ratio.
+export function textOnFill(fill: string, minimum = 4.5) {
   const base = luminance(channels(fill)) + 0.05;
-  if (1.05 / base >= 3) return '#ffffff';
-  return base / (luminance(channels('#1b2532')) + 0.05) >= 4.5 ? '#1b2532' : '#000000';
+  if (1.05 / base >= minimum) return '#ffffff';
+  return base / (luminance(channels('#1b2532')) + 0.05) >= minimum ? '#1b2532' : '#000000';
 }
 
 // Keep the original hue where possible. Move towards the mode's foreground
